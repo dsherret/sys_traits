@@ -1270,12 +1270,58 @@ mod tests {
 
     #[crate::auto_impl]
     #[cfg(any())]
-    #[allow(dead_code)]
     trait DisabledSys: Clone {}
+
+    #[crate::auto_impl]
+    #[cfg_attr(all(), cfg(any()))]
+    trait CfgAttrDisabledSys: Clone {}
 
     #[crate::auto_impl]
     #[deprecated(note = "test")]
     trait DeprecatedSys: Clone {}
+
+    #[crate::auto_impl]
+    #[cfg_attr(all(), deprecated(note = "test"))]
+    trait CfgAttrDeprecatedSys: Clone {}
+
+    #[deprecated(note = "old base")]
+    trait DeprecatedBase {}
+    #[allow(deprecated)]
+    impl DeprecatedBase for u32 {}
+
+    #[crate::auto_impl]
+    #[allow(deprecated)]
+    trait UsesDeprecatedBase: DeprecatedBase {}
+
+    // trait named T, raw r#T generic, and outer struct/trait T in bounds
+    #[crate::auto_impl]
+    trait T: Clone {}
+
+    #[crate::auto_impl]
+    trait RawIdentGeneric<r#T>: Clone
+    where
+      r#T: Send,
+    {
+    }
+
+    struct Marker;
+    mod outer_t {
+      pub struct T;
+      impl AsRef<T> for T {
+        fn as_ref(&self) -> &T {
+          self
+        }
+      }
+      #[crate::auto_impl]
+      pub trait UsesOuterT: AsRef<T> {}
+    }
+
+    mod outer_trait_t {
+      pub trait T {}
+      impl T for u32 {}
+      #[crate::auto_impl]
+      pub trait UsesSupertraitT: T {}
+    }
 
     fn assert_basic<S: BasicSys>(_: &S) {}
     fn assert_empty<S: EmptySys>(_: &S) {}
@@ -1288,12 +1334,42 @@ mod tests {
       _: &'a S,
     ) {
     }
+    fn assert_generic_defaults<'a, S: GenericSys<'a>>(_: &'a S) {}
     #[allow(deprecated)]
     fn assert_deprecated<S: DeprecatedSys>(_: &S) {}
+    #[allow(deprecated)]
+    fn assert_cfg_attr_deprecated<S: CfgAttrDeprecatedSys>(_: &S) {}
+    fn assert_uses_deprecated_base<S: UsesDeprecatedBase>(_: &S) {}
+    fn assert_trait_t<S: T>(_: &S) {}
+    fn assert_raw_generic<S: RawIdentGeneric<u8>>(_: &S) {}
+    fn assert_outer_t<S: outer_t::UsesOuterT>(_: &S) {}
+    fn assert_supertrait_t<S: outer_trait_t::UsesSupertraitT>(_: &S) {}
 
     assert_basic(&42u32);
-    assert_empty(&42u32);
-    assert_generic::<u8, 2, _>(&42u32);
+    assert_empty(&Marker);
+    assert_generic::<u16, 4, _>(&42u32);
+    assert_generic_defaults(&42u32);
     assert_deprecated(&42u32);
+    assert_cfg_attr_deprecated(&42u32);
+    assert_uses_deprecated_base(&42u32);
+    assert_trait_t(&42u32);
+    assert_raw_generic(&42u32);
+    assert_outer_t(&outer_t::T);
+    assert_supertrait_t(&42u32);
   }
+}
+
+#[cfg(doctest)]
+#[doc(hidden)]
+mod auto_impl_compile_fail_tests {
+  /// ```compile_fail
+  /// #[sys_traits::auto_impl(unexpected)]
+  /// pub trait BadArgs: Clone {}
+  /// ```
+  ///
+  /// ```compile_fail
+  /// #[sys_traits::auto_impl]
+  /// pub unsafe trait UnsafeTrait: Clone {}
+  /// ```
+  pub struct _DocTests;
 }
