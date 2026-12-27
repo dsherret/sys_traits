@@ -110,27 +110,29 @@ impl DirectoryEntry {
     }
   }
 
-  fn set_filetimes(&self, atime: SystemTime, mtime: SystemTime) {
+  fn set_filetimes(
+    &self,
+    atime: SystemTime,
+    mtime: SystemTime,
+    changed: SystemTime,
+  ) {
     match self {
       DirectoryEntry::Directory(entry) => {
         let mut entry = entry.inner.write();
         entry.accessed = atime;
-        entry.changed = atime;
-        entry.created = atime;
+        entry.changed = changed;
         entry.modified = mtime;
       }
       DirectoryEntry::File(entry) => {
         let mut entry = entry.inner.write();
         entry.accessed = atime;
-        entry.changed = atime;
-        entry.created = atime;
+        entry.changed = changed;
         entry.modified = mtime;
       }
       DirectoryEntry::Symlink(symlink) => {
         let mut inner = symlink.inner.write();
         inner.accessed = atime;
-        inner.changed = atime;
-        inner.created = atime;
+        inner.changed = changed;
         inner.modified = mtime;
       }
     }
@@ -202,6 +204,8 @@ struct InMemorySysInner {
   cwd: PathBuf,
   thread_sleep_enabled: bool,
   random_seed: Option<u64>,
+  #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
+  fallback_random_state: u64,
   envs: HashMap<OsString, OsString>,
   time: Option<SystemTime>,
   umask: u32,
@@ -209,7 +213,9 @@ struct InMemorySysInner {
 
 impl InMemorySysInner {
   fn to_absolute_path(&self, p: &Path) -> PathBuf {
-    if p.is_absolute() {
+    if p.as_os_str().is_empty() {
+      PathBuf::new()
+    } else if p.is_absolute() {
       normalize_path(p)
     } else {
       normalize_path(&self.cwd.join(p))
@@ -385,7 +391,7 @@ impl InMemorySysInner {
   fn find_directory_mut<'a>(
     &'a mut self,
     path: &Path,
-    create_dirs: bool,
+    create_mode: Option<u32>,
   ) -> Result<&'a mut Directory> {
     // ran into a lot of issues with the borrow checker... recommendation was to
     // resolve symlinks first then resolve the path
@@ -414,7 +420,7 @@ impl InMemorySysInner {
       let pos = match entries.binary_search_by(|e| e.name().cmp(&comp)) {
         Ok(p) => p,
         Err(insert_pos) => {
-          if create_dirs {
+          if let Some(mode) = create_mode {
             let new_dir = Directory {
               name: comp.into_owned(),
               inner: RwLock::new(DirectoryInner {
@@ -422,7 +428,7 @@ impl InMemorySysInner {
                 changed: time,
                 created: time,
                 modified: time,
-                mode: 0o755,
+                mode,
               }),
               entries: vec![],
             };
@@ -443,6 +449,12 @@ impl InMemorySysInner {
           }
         }
         DirectoryEntry::File(_) | DirectoryEntry::Symlink { .. } => {
+          if create_mode.is_some() && comps.peek().is_none() {
+            return Err(Error::new(
+              ErrorKind::AlreadyExists,
+              "Path already exists and is not a directory",
+            ));
+          }
           return Err(Error::new(
             ErrorKind::Other,
             "Path leads into a file or symlink",
@@ -471,6 +483,8 @@ impl Default for InMemorySys {
       cwd: PathBuf::from("/"),
       thread_sleep_enabled: true,
       random_seed: None,
+      #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
+      fallback_random_state: 0,
       time: None,
       umask: 0o666,
     })))
@@ -499,9 +513,9 @@ impl InMemorySys {
   }
 
   pub fn fs_insert(&self, path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
-    self
-      .fs_create_dir_all(path.as_ref().parent().unwrap())
-      .unwrap();
+    let path = path.as_ref();
+    let abs_path = self.0.read().to_absolute_path(path);
+    self.fs_create_dir_all(abs_path.parent().unwrap()).unwrap();
     self.fs_write(path, data).unwrap();
   }
 
@@ -512,9 +526,9 @@ impl InMemorySys {
     path: impl AsRef<Path>,
     json: serde_json::Value,
   ) {
-    self
-      .fs_create_dir_all(path.as_ref().parent().unwrap())
-      .unwrap();
+    let path = path.as_ref();
+    let abs_path = self.0.read().to_absolute_path(path);
+    self.fs_create_dir_all(abs_path.parent().unwrap()).unwrap();
     self
       .fs_write(path, serde_json::to_string(&json).unwrap())
       .unwrap();
@@ -529,8 +543,16 @@ impl EnvCurrentDir for InMemorySys {
 
 impl BaseEnvSetCurrentDir for InMemorySys {
   fn base_env_set_current_dir(&self, path: &Path) -> std::io::Result<()> {
-    let path = self.fs_canonicalize(path)?; // cause an error if not exists
-    self.0.write().cwd = path;
+    let mut inner = self.0.write();
+    let abs_path = inner.to_absolute_path(path);
+    let (resolved_path, entry) = inner.lookup_entry(&abs_path)?;
+    if !entry.file_type().is_dir() {
+      return Err(Error::new(
+        ErrorKind::NotADirectory,
+        format!("'{}' is not a directory", resolved_path.display()),
+      ));
+    }
+    inner.cwd = resolved_path;
     Ok(())
   }
 }
@@ -577,13 +599,29 @@ impl EnvHomeDir for InMemorySys {
   }
 }
 
+impl EnvProgramsDir for InMemorySys {
+  fn env_programs_dir(&self) -> Option<PathBuf> {
+    if cfg!(windows) {
+      self
+        .env_var_path("LOCALAPPDATA")
+        .map(|dir| dir.join("Programs"))
+    } else {
+      None
+    }
+  }
+}
+
 impl EnvTempDir for InMemorySys {
   fn env_temp_dir(&self) -> std::io::Result<PathBuf> {
     let inner = self.0.read();
     if let Some(first_dir) = inner.system_root.first() {
       let name = first_dir.name();
-      let name = if name.is_empty() { "/" } else { name };
-      Ok(PathBuf::from(name).join("tmp"))
+      let path = if name.is_empty() {
+        PathBuf::from("/tmp")
+      } else {
+        PathBuf::from(format!("{name}{}tmp", std::path::MAIN_SEPARATOR))
+      };
+      Ok(path)
     } else {
       Err(std::io::Error::new(ErrorKind::Other, "Create a root for the InMemorySys file system before getting the temp dir."))
     }
@@ -666,39 +704,170 @@ impl BaseFsCreateDir for InMemorySys {
   fn base_fs_create_dir(
     &self,
     path: &Path,
-    // todo: implement this properly
-    _options: &CreateDirOptions,
+    options: &CreateDirOptions,
   ) -> Result<()> {
     let mut inner = self.0.write();
     let abs = inner.to_absolute_path(path);
-    inner.find_directory_mut(&abs, true)?;
-    Ok(())
+    if abs.as_os_str().is_empty() {
+      return Err(Error::new(ErrorKind::NotFound, "Empty path"));
+    }
+    let mode = options.mode.unwrap_or(0o755);
+    if options.recursive {
+      match inner.lookup_entry_detail_no_follow(&abs)? {
+        LookupNoFollowEntry::Found(_, DirectoryEntry::Directory(_)) => {
+          return Ok(());
+        }
+        LookupNoFollowEntry::Found(_, _) => {
+          return Err(Error::new(
+            ErrorKind::AlreadyExists,
+            "Path already exists and is not a directory",
+          ));
+        }
+        LookupNoFollowEntry::Symlink { target_path, .. } => {
+          match inner.lookup_entry_detail(&target_path)? {
+            LookupEntry::Found(_, DirectoryEntry::Directory(_)) => {
+              return Ok(());
+            }
+            _ => {
+              return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                "Path already exists and is not a directory",
+              ));
+            }
+          }
+        }
+        LookupNoFollowEntry::NotFound(resolved_path) => {
+          inner.find_directory_mut(&resolved_path, Some(mode))?;
+          return Ok(());
+        }
+      }
+    }
+
+    let resolved_path = match inner.lookup_entry_detail_no_follow(&abs)? {
+      LookupNoFollowEntry::Found(_, _)
+      | LookupNoFollowEntry::Symlink { .. } => {
+        return Err(Error::new(
+          ErrorKind::AlreadyExists,
+          "Directory or file already exists",
+        ));
+      }
+      LookupNoFollowEntry::NotFound(resolved_path) => resolved_path,
+    };
+
+    let Some(parent_path) = resolved_path.parent() else {
+      // creating a root directory itself (ex. "/" or "C:\")
+      inner.find_directory_mut(&resolved_path, Some(mode))?;
+      return Ok(());
+    };
+    let dir_name = match resolved_path.file_name() {
+      Some(n) => n.to_string_lossy().into_owned(),
+      None => {
+        return Err(Error::new(ErrorKind::Other, "Invalid directory path"));
+      }
+    };
+    // lazily materialize the filesystem root so non-recursive creation directly
+    // under "/" (or "C:\") succeeds on a default InMemorySys
+    let parent_create_mode = if parent_path.parent().is_none() {
+      Some(0o755)
+    } else {
+      None
+    };
+    let time = inner.time_now();
+    let parent = inner.find_directory_mut(parent_path, parent_create_mode)?;
+    match parent.entries.binary_search_by(|e| e.name().cmp(&dir_name)) {
+      Ok(_) => Err(Error::new(
+        ErrorKind::AlreadyExists,
+        "Directory or file already exists",
+      )),
+      Err(insert_pos) => {
+        let new_dir = Directory {
+          name: dir_name,
+          inner: RwLock::new(DirectoryInner {
+            accessed: time,
+            changed: time,
+            created: time,
+            modified: time,
+            mode,
+          }),
+          entries: vec![],
+        };
+        parent
+          .entries
+          .insert(insert_pos, DirectoryEntry::Directory(new_dir));
+        Ok(())
+      }
+    }
   }
 }
 
 impl BaseFsHardLink for InMemorySys {
   fn base_fs_hard_link(&self, src: &Path, dst: &Path) -> Result<()> {
-    let inner = self.0.read();
-    let src = inner.to_absolute_path(src.as_ref());
-    let dst = inner.to_absolute_path(dst.as_ref());
-    let (_, entry) = inner.lookup_entry(&src)?;
-    match entry {
-      DirectoryEntry::File(file) => {
-        let data = {
-          let inner = file.inner.read();
-          inner.data.clone()
-        };
-        drop(inner);
-        self.fs_write(&dst, data)?;
+    let mut inner = self.0.write();
+    let src = inner.to_absolute_path(src);
+    let dst = inner.to_absolute_path(dst);
+    let file_inner = {
+      let (_, entry) = inner.lookup_entry(&src)?;
+      match entry {
+        DirectoryEntry::File(file) => file.inner.clone(),
+        DirectoryEntry::Directory(_) | DirectoryEntry::Symlink(_) => {
+          return Err(Error::new(
+            ErrorKind::Other,
+            "Cannot hard link directories or symlinks",
+          ));
+        }
       }
-      DirectoryEntry::Directory(_) | DirectoryEntry::Symlink(_) => {
+    };
+
+    let dst = match inner.lookup_entry_detail_no_follow(&dst)? {
+      LookupNoFollowEntry::Found(_, _)
+      | LookupNoFollowEntry::Symlink { .. } => {
         return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot hard link directories or symlinks",
+          ErrorKind::AlreadyExists,
+          "Destination already exists",
         ));
       }
+      LookupNoFollowEntry::NotFound(dst) => dst,
+    };
+
+    let parent_path = match dst.parent() {
+      Some(p) if !p.as_os_str().is_empty() => p,
+      _ => {
+        return Err(Error::new(
+          ErrorKind::Other,
+          "Cannot hard link to root or invalid path",
+        ));
+      }
+    };
+    let file_name = match dst.file_name() {
+      Some(n) => n.to_string_lossy().into_owned(),
+      None => {
+        return Err(Error::new(
+          ErrorKind::Other,
+          "No destination file name found",
+        ));
+      }
+    };
+
+    let parent = inner.find_directory_mut(parent_path, None)?;
+    match parent
+      .entries
+      .binary_search_by(|e| e.name().cmp(&file_name))
+    {
+      Ok(_) => Err(Error::new(
+        ErrorKind::AlreadyExists,
+        "Destination already exists",
+      )),
+      Err(insert_pos) => {
+        parent.entries.insert(
+          insert_pos,
+          DirectoryEntry::File(File {
+            name: file_name,
+            inner: file_inner,
+          }),
+        );
+        Ok(())
+      }
     }
-    Ok(())
   }
 }
 
@@ -887,7 +1056,7 @@ impl BaseFsOpen for InMemorySys {
       }
     };
 
-    let parent = inner.find_directory_mut(parent_path, false)?;
+    let parent = inner.find_directory_mut(parent_path, None)?;
     let file_name = match path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
@@ -1063,6 +1232,9 @@ impl BaseFsRemoveDir for InMemorySys {
   fn base_fs_remove_dir(&self, path: &Path) -> io::Result<()> {
     let mut inner = self.0.write();
     let abs_path = inner.to_absolute_path(path);
+    if abs_path.as_os_str().is_empty() {
+      return Err(Error::new(ErrorKind::NotFound, "Empty path"));
+    }
     let parent_path = match abs_path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
@@ -1072,7 +1244,7 @@ impl BaseFsRemoveDir for InMemorySys {
         ));
       }
     };
-    let parent = inner.find_directory_mut(parent_path, false)?;
+    let parent = inner.find_directory_mut(parent_path, None)?;
     let dir_name = match abs_path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
@@ -1100,6 +1272,9 @@ impl BaseFsRemoveDirAll for InMemorySys {
   fn base_fs_remove_dir_all(&self, path: &Path) -> io::Result<()> {
     let mut inner = self.0.write();
     let abs_path = inner.to_absolute_path(path);
+    if abs_path.as_os_str().is_empty() {
+      return Err(Error::new(ErrorKind::NotFound, "Empty path"));
+    }
     let parent_path = match abs_path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
@@ -1109,7 +1284,7 @@ impl BaseFsRemoveDirAll for InMemorySys {
         ));
       }
     };
-    let parent = inner.find_directory_mut(parent_path, false)?;
+    let parent = inner.find_directory_mut(parent_path, None)?;
     let dir_name = match abs_path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
@@ -1134,6 +1309,9 @@ impl BaseFsRemoveFile for InMemorySys {
   fn base_fs_remove_file(&self, path: &Path) -> std::io::Result<()> {
     let mut inner = self.0.write();
     let path = inner.to_absolute_path(path);
+    if path.as_os_str().is_empty() {
+      return Err(Error::new(ErrorKind::NotFound, "Empty path"));
+    }
     let parent_path = match path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
@@ -1143,7 +1321,7 @@ impl BaseFsRemoveFile for InMemorySys {
         ));
       }
     };
-    let parent = inner.find_directory_mut(parent_path, false)?;
+    let parent = inner.find_directory_mut(parent_path, None)?;
     let file_name = match path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
@@ -1156,11 +1334,13 @@ impl BaseFsRemoveFile for InMemorySys {
       .binary_search_by(|e| e.name().cmp(&file_name))
     {
       Ok(pos) => match &parent.entries[pos] {
-        DirectoryEntry::File(_) => {
+        DirectoryEntry::File(_) | DirectoryEntry::Symlink(_) => {
           parent.entries.remove(pos);
           Ok(())
         }
-        _ => Err(Error::new(ErrorKind::Other, "Not a file")),
+        DirectoryEntry::Directory(_) => {
+          Err(Error::new(ErrorKind::Other, "Not a file"))
+        }
       },
       Err(_) => Err(Error::new(ErrorKind::NotFound, "File not found")),
     }
@@ -1170,14 +1350,48 @@ impl BaseFsRemoveFile for InMemorySys {
 impl BaseFsRename for InMemorySys {
   fn base_fs_rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
     let mut inner = self.0.write();
-    let from = inner.to_absolute_path(from.as_ref());
-    let to = inner.to_absolute_path(to.as_ref());
+    let from = inner.to_absolute_path(from);
+    let to = inner.to_absolute_path(to);
+    if from.as_os_str().is_empty() || to.as_os_str().is_empty() {
+      return Err(Error::new(ErrorKind::NotFound, "Empty path"));
+    }
 
-    if from == to {
+    // gather source/destination kinds up front without following final symlinks
+    // so we can validate without having to roll back a partial mutation
+    let (resolved_from, source_is_dir) =
+      match inner.lookup_entry_detail_no_follow(&from)? {
+        LookupNoFollowEntry::Found(resolved, entry) => {
+          (resolved, matches!(entry, DirectoryEntry::Directory(_)))
+        }
+        LookupNoFollowEntry::Symlink { current_path, .. } => {
+          (current_path, false)
+        }
+        LookupNoFollowEntry::NotFound(_) => {
+          return Err(Error::new(ErrorKind::NotFound, "Source not found"));
+        }
+      };
+
+    let (resolved_to, dest_state) =
+      match inner.lookup_entry_detail_no_follow(&to)? {
+        LookupNoFollowEntry::Found(resolved, entry) => {
+          let is_dir = matches!(entry, DirectoryEntry::Directory(_));
+          let dir_empty = match entry {
+            DirectoryEntry::Directory(d) => d.entries.is_empty(),
+            _ => false,
+          };
+          (resolved, Some((is_dir, dir_empty)))
+        }
+        LookupNoFollowEntry::Symlink { current_path, .. } => {
+          (current_path, Some((false, false)))
+        }
+        LookupNoFollowEntry::NotFound(resolved) => (resolved, None),
+      };
+
+    if resolved_from == resolved_to {
       return Ok(());
     }
 
-    let from_parent_path = match from.parent() {
+    let from_parent_path = match resolved_from.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
         return Err(Error::new(
@@ -1186,13 +1400,13 @@ impl BaseFsRename for InMemorySys {
         ));
       }
     };
-    let from_file_name = match from.file_name() {
+    let from_file_name = match resolved_from.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
         return Err(Error::new(ErrorKind::Other, "No source file name found"));
       }
     };
-    let to_parent_path = match to.parent() {
+    let to_parent_path = match resolved_to.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
         return Err(Error::new(
@@ -1201,7 +1415,7 @@ impl BaseFsRename for InMemorySys {
         ));
       }
     };
-    let to_file_name = match to.file_name() {
+    let to_file_name = match resolved_to.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
         return Err(Error::new(
@@ -1211,36 +1425,13 @@ impl BaseFsRename for InMemorySys {
       }
     };
 
-    // gather source/destination kinds up front so we can validate without
-    // having to roll back a partial mutation
-    let source_is_dir = match inner.lookup_entry_detail(&from)? {
-      LookupEntry::Found(_, entry) => {
-        matches!(entry, DirectoryEntry::Directory(_))
-      }
-      LookupEntry::NotFound(_) => {
-        return Err(Error::new(ErrorKind::NotFound, "Source not found"));
-      }
-    };
-
     // prevent moving a directory into itself or one of its descendants
-    if source_is_dir && to.starts_with(&from) {
+    if source_is_dir && resolved_to.starts_with(&resolved_from) {
       return Err(Error::new(
         ErrorKind::Other,
         "Cannot rename a directory into itself or a subdirectory",
       ));
     }
-
-    let dest_state = match inner.lookup_entry_detail(&to)? {
-      LookupEntry::Found(_, entry) => {
-        let is_dir = matches!(entry, DirectoryEntry::Directory(_));
-        let dir_empty = match entry {
-          DirectoryEntry::Directory(d) => d.entries.is_empty(),
-          _ => false,
-        };
-        Some((is_dir, dir_empty))
-      }
-      LookupEntry::NotFound(_) => None,
-    };
 
     if let Some((dest_is_dir, dest_dir_empty)) = dest_state {
       if source_is_dir && !dest_is_dir {
@@ -1263,8 +1454,11 @@ impl BaseFsRename for InMemorySys {
       }
     }
 
+    // verify destination parent exists before mutating the source parent
+    inner.find_directory_mut(to_parent_path, None)?;
+
     // remove the source entry
-    let from_parent = inner.find_directory_mut(from_parent_path, false)?;
+    let from_parent = inner.find_directory_mut(from_parent_path, None)?;
     let from_idx = match from_parent
       .entries
       .binary_search_by(|e| e.name().cmp(&from_file_name))
@@ -1277,7 +1471,7 @@ impl BaseFsRename for InMemorySys {
     let mut entry = from_parent.entries.remove(from_idx);
 
     // insert into the destination parent, replacing any existing entry
-    let to_parent = inner.find_directory_mut(to_parent_path, true)?;
+    let to_parent = inner.find_directory_mut(to_parent_path, None)?;
     let pos = to_parent
       .entries
       .binary_search_by(|e| e.name().cmp(&to_file_name));
@@ -1311,14 +1505,16 @@ impl BaseFsSetFileTimes for InMemorySys {
     mtime: SystemTime,
   ) -> io::Result<()> {
     let inner = self.0.read();
-    let entry = inner.lookup_entry_detail(path)?;
+    let changed = inner.time_now();
+    let path = inner.to_absolute_path(path);
+    let entry = inner.lookup_entry_detail(&path)?;
     match entry {
       LookupEntry::NotFound(path_buf) => Err(Error::new(
         ErrorKind::NotFound,
         format!("Path not found: '{}'", path_buf.display()),
       )),
       LookupEntry::Found(_, directory_entry) => {
-        directory_entry.set_filetimes(atime, mtime);
+        directory_entry.set_filetimes(atime, mtime, changed);
         Ok(())
       }
     }
@@ -1333,13 +1529,14 @@ impl BaseFsSetSymlinkFileTimes for InMemorySys {
     mtime: SystemTime,
   ) -> io::Result<()> {
     let inner = self.0.read();
-    let entry = inner.lookup_entry_detail_no_follow(path)?;
+    let changed = inner.time_now();
+    let path = inner.to_absolute_path(path);
+    let entry = inner.lookup_entry_detail_no_follow(&path)?;
     match entry {
       LookupNoFollowEntry::Symlink { entry, .. } => {
         let mut inner = entry.inner.write();
         inner.accessed = atime;
-        inner.changed = atime;
-        inner.created = atime;
+        inner.changed = changed;
         inner.modified = mtime;
         Ok(())
       }
@@ -1348,7 +1545,7 @@ impl BaseFsSetSymlinkFileTimes for InMemorySys {
         format!("Path not found: '{}'", path.display()),
       )),
       LookupNoFollowEntry::Found(_, directory_entry) => {
-        directory_entry.set_filetimes(atime, mtime);
+        directory_entry.set_filetimes(atime, mtime, changed);
         Ok(())
       }
     }
@@ -1401,9 +1598,26 @@ impl BaseFsSymlinkFile for InMemorySys {
   ) -> std::io::Result<()> {
     let mut inner = self.0.write();
     let time = inner.time_now();
-    let link = inner.to_absolute_path(link.as_ref());
-    let parent = inner.find_directory_mut(link.parent().unwrap(), false)?;
-    let file_name = link.file_name().unwrap().to_string_lossy();
+    let link = inner.to_absolute_path(link);
+    if link.as_os_str().is_empty() {
+      return Err(Error::new(ErrorKind::NotFound, "Empty path"));
+    }
+    let parent_path = match link.parent() {
+      Some(p) if !p.as_os_str().is_empty() => p,
+      _ => {
+        return Err(Error::new(
+          ErrorKind::Other,
+          "Cannot create symlink at root or invalid path",
+        ));
+      }
+    };
+    let file_name = match link.file_name() {
+      Some(n) => n.to_string_lossy(),
+      None => {
+        return Err(Error::new(ErrorKind::Other, "No symlink name found"));
+      }
+    };
+    let parent = inner.find_directory_mut(parent_path, None)?;
     match parent
       .entries
       .binary_search_by(|e| e.name().cmp(&file_name))
@@ -1666,32 +1880,30 @@ impl SystemTimeNow for InMemorySys {
 
 impl SystemRandom for InMemorySys {
   fn sys_random(&self, buf: &mut [u8]) -> std::io::Result<()> {
-    fn random_with_seed(seed: u64, buf: &mut [u8]) {
+    fn random_with_seed(state: &mut u64, buf: &mut [u8]) {
       // not the best, but good enough for now
-      let mut state = seed;
       for byte in buf.iter_mut() {
         // simple linear congruential generator
-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        *byte = (state >> 24) as u8; // use the top 8 bits
+        *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        *byte = (*state >> 24) as u8; // use the top 8 bits
       }
     }
 
-    match self.0.read().random_seed {
-      Some(seed) => {
-        random_with_seed(seed, buf);
-        Ok(())
+    let mut inner = self.0.write();
+    if let Some(seed) = &mut inner.random_seed {
+      random_with_seed(seed, buf);
+      Ok(())
+    } else {
+      #[cfg(all(feature = "getrandom", not(target_arch = "wasm32")))]
+      {
+        drop(inner);
+        getrandom::getrandom(buf)
+          .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))
       }
-      None => {
-        #[cfg(all(feature = "getrandom", not(target_arch = "wasm32")))]
-        {
-          getrandom::getrandom(buf)
-            .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))
-        }
-        #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
-        {
-          random_with_seed(0, buf);
-          Ok(())
-        }
+      #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
+      {
+        random_with_seed(&mut inner.fallback_random_state, buf);
+        Ok(())
       }
     }
   }
@@ -2638,5 +2850,289 @@ mod tests {
       ErrorKind::AlreadyExists
     );
     assert!(!sys.fs_exists("/missing_target.txt").unwrap());
+  }
+
+  #[test]
+  fn test_empty_paths_return_not_found_and_preserve_cwd() {
+    let sys = InMemorySys::new_with_cwd("/work");
+    sys.fs_write("/work/keep.txt", "keep").unwrap();
+
+    assert!(!sys.fs_exists("").unwrap());
+    assert_eq!(sys.fs_metadata("").unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(
+      sys.fs_symlink_metadata("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(sys.fs_read("").unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(
+      sys.fs_read_dir("").err().unwrap().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_remove_dir("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_remove_dir_all("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_remove_file("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_create_dir_all("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys
+        .fs_symlink_file("/work/keep.txt", "")
+        .unwrap_err()
+        .kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_rename("", "/work/other").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_rename("/work/keep.txt", "").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.env_set_current_dir("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+
+    assert!(sys.fs_is_dir("/work").unwrap());
+    assert_eq!(&*sys.fs_read_to_string("/work/keep.txt").unwrap(), "keep");
+  }
+
+  #[test]
+  fn test_env_set_current_dir_rejects_file() {
+    let sys = InMemorySys::new_with_cwd("/work");
+    sys.fs_write("/work/file.txt", "data").unwrap();
+    let err = sys.env_set_current_dir("file.txt").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NotADirectory);
+    assert_eq!(sys.env_current_dir().unwrap(), PathBuf::from("/work"));
+  }
+
+  #[test]
+  fn test_env_programs_dir() {
+    let sys = InMemorySys::default();
+    if cfg!(windows) {
+      assert_eq!(sys.env_programs_dir(), None);
+      sys.env_set_var("LOCALAPPDATA", r"C:\Users\test\AppData\Local");
+      assert_eq!(
+        sys.env_programs_dir(),
+        Some(PathBuf::from(r"C:\Users\test\AppData\Local\Programs"))
+      );
+    } else {
+      assert_eq!(sys.env_programs_dir(), None);
+    }
+  }
+
+  #[test]
+  fn test_create_dir_options_recursive_and_mode() {
+    let sys = InMemorySys::new_with_cwd("/");
+
+    // non-recursive fails when parent is missing
+    assert_eq!(
+      sys
+        .fs_create_dir("/missing/child", &CreateDirOptions::default())
+        .unwrap_err()
+        .kind(),
+      ErrorKind::NotFound
+    );
+
+    // non-recursive creates single directory with requested mode
+    let mut opts = CreateDirOptions::new();
+    opts.mode(0o700);
+    sys.fs_create_dir("/dir", &opts).unwrap();
+    assert_eq!(sys.fs_metadata("/dir").unwrap().mode().unwrap(), 0o700);
+
+    // non-recursive fails when target already exists
+    assert_eq!(
+      sys.fs_create_dir("/dir", &opts).unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+
+    // recursive creates parents with requested mode and succeeds if existing dir
+    opts.recursive();
+    sys.fs_create_dir("/a/b", &opts).unwrap();
+    assert_eq!(sys.fs_metadata("/a").unwrap().mode().unwrap(), 0o700);
+    assert_eq!(sys.fs_metadata("/a/b").unwrap().mode().unwrap(), 0o700);
+    sys.fs_create_dir("/a/b", &opts).unwrap();
+
+    // fails with AlreadyExists when target is a file or dangling symlink
+    sys.fs_write("/file.txt", "data").unwrap();
+    assert_eq!(
+      sys.fs_create_dir("/file.txt", &opts).unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+    sys.fs_symlink_file("/missing", "/dangling").unwrap();
+    assert_eq!(
+      sys.fs_create_dir("/dangling", &opts).unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+
+    // recursive succeeds when target is a symlink to an existing directory
+    sys.fs_symlink_dir("/dir", "/dir_link").unwrap();
+    sys.fs_create_dir("/dir_link", &opts).unwrap();
+    // non-recursive fails on symlink to existing directory
+    assert_eq!(
+      sys
+        .fs_create_dir("/dir_link", &CreateDirOptions::default())
+        .unwrap_err()
+        .kind(),
+      ErrorKind::AlreadyExists
+    );
+  }
+
+  #[test]
+  fn test_remove_file_removes_symlinks() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_write("/target.txt", "data").unwrap();
+    sys.fs_symlink_file("/target.txt", "/link.txt").unwrap();
+    sys.fs_symlink_file("/missing.txt", "/dangling").unwrap();
+
+    sys.fs_remove_file("/link.txt").unwrap();
+    assert!(!sys.fs_exists("/link.txt").unwrap());
+    assert!(sys.fs_exists("/target.txt").unwrap());
+
+    sys.fs_remove_file("/dangling").unwrap();
+    assert!(!sys.fs_exists("/dangling").unwrap());
+  }
+
+  #[test]
+  fn test_symlink_file_invalid_root_returns_err() {
+    let sys = InMemorySys::new_with_cwd("/");
+    assert!(sys.fs_symlink_file("/a", "/").is_err());
+  }
+
+  #[test]
+  fn test_hard_link_shares_underlying_file_and_rejects_existing_dst() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_write("/a.txt", "initial").unwrap();
+    sys.fs_hard_link("/a.txt", "/b.txt").unwrap();
+
+    // mutating via one hard link is visible through the other
+    sys.fs_write("/a.txt", "updated").unwrap();
+    assert_eq!(&*sys.fs_read_to_string("/b.txt").unwrap(), "updated");
+
+    // removing one link keeps the other intact
+    sys.fs_remove_file("/a.txt").unwrap();
+    assert_eq!(&*sys.fs_read_to_string("/b.txt").unwrap(), "updated");
+
+    // linking onto an existing entry fails with AlreadyExists
+    sys.fs_write("/c.txt", "other").unwrap();
+    assert_eq!(
+      sys.fs_hard_link("/b.txt", "/c.txt").unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+    assert_eq!(&*sys.fs_read_to_string("/c.txt").unwrap(), "other");
+  }
+
+  #[test]
+  fn test_rename_symlinks_and_missing_dest_parent() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_create_dir_all("/dir").unwrap();
+    sys.fs_write("/file.txt", "hello").unwrap();
+
+    // renaming nonexistent path onto itself returns NotFound
+    assert_eq!(
+      sys
+        .fs_rename("/nonexistent", "/nonexistent")
+        .unwrap_err()
+        .kind(),
+      ErrorKind::NotFound
+    );
+
+    // missing destination parent fails without losing source or creating dirs
+    assert_eq!(
+      sys
+        .fs_rename("/file.txt", "/no_such_dir/file.txt")
+        .unwrap_err()
+        .kind(),
+      ErrorKind::NotFound
+    );
+    assert!(!sys.fs_exists("/no_such_dir").unwrap());
+    assert_eq!(&*sys.fs_read_to_string("/file.txt").unwrap(), "hello");
+
+    // renaming a dangling symlink moves the symlink itself
+    sys.fs_symlink_file("/missing", "/dangling").unwrap();
+    sys.fs_rename("/dangling", "/dangling2").unwrap();
+    assert!(!sys.fs_exists("/dangling").unwrap());
+    assert!(sys.fs_is_symlink("/dangling2").unwrap());
+    assert_eq!(
+      sys.fs_read_link("/dangling2").unwrap(),
+      PathBuf::from("/missing")
+    );
+
+    // renaming a file onto a directory symlink replaces the symlink
+    sys.fs_symlink_dir("/dir", "/dir_link").unwrap();
+    sys.fs_rename("/file.txt", "/dir_link").unwrap();
+    assert!(sys.fs_is_file("/dir_link").unwrap());
+    assert!(!sys.fs_is_symlink("/dir_link").unwrap());
+    assert!(sys.fs_is_dir("/dir").unwrap());
+
+    // renaming a directory into itself via a symlink fails without data loss
+    sys.fs_write("/dir/inside.txt", "ok").unwrap();
+    sys.fs_symlink_dir("/dir", "/link_to_dir").unwrap();
+    assert!(sys.fs_rename("/dir", "/link_to_dir/sub").is_err());
+    assert_eq!(&*sys.fs_read_to_string("/dir/inside.txt").unwrap(), "ok");
+  }
+
+  #[test]
+  fn test_set_file_times_relative_paths_and_preserve_created() {
+    let sys = InMemorySys::new_with_cwd("/work");
+    let t_create = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+    let t_access = SystemTime::UNIX_EPOCH + Duration::from_secs(20);
+    let t_mod = SystemTime::UNIX_EPOCH + Duration::from_secs(30);
+    let t_change = SystemTime::UNIX_EPOCH + Duration::from_secs(40);
+
+    sys.set_time(Some(t_create));
+    sys.fs_write("file.txt", "data").unwrap();
+    sys.fs_symlink_file("file.txt", "link.txt").unwrap();
+
+    sys.set_time(Some(t_change));
+    sys.fs_set_file_times("file.txt", t_access, t_mod).unwrap();
+    let meta = sys.fs_metadata("file.txt").unwrap();
+    assert_eq!(meta.created().unwrap(), t_create);
+    assert_eq!(meta.accessed().unwrap(), t_access);
+    assert_eq!(meta.modified().unwrap(), t_mod);
+    assert_eq!(meta.changed().unwrap(), t_change);
+
+    let t_link_access = SystemTime::UNIX_EPOCH + Duration::from_secs(50);
+    let t_link_mod = SystemTime::UNIX_EPOCH + Duration::from_secs(60);
+    sys
+      .fs_set_symlink_file_times("link.txt", t_link_access, t_link_mod)
+      .unwrap();
+    let link_meta = sys.fs_symlink_metadata("link.txt").unwrap();
+    assert_eq!(link_meta.created().unwrap(), t_create);
+    assert_eq!(link_meta.accessed().unwrap(), t_link_access);
+    assert_eq!(link_meta.modified().unwrap(), t_link_mod);
+    // target file was not affected by symlink file times
+    assert_eq!(
+      sys.fs_metadata("file.txt").unwrap().modified().unwrap(),
+      t_mod
+    );
+  }
+
+  #[test]
+  fn test_sys_random_with_seed_is_deterministic_and_advances() {
+    let sys1 = InMemorySys::default();
+    let sys2 = InMemorySys::default();
+    sys1.set_seed(Some(42));
+    sys2.set_seed(Some(42));
+
+    let a1 = sys1.sys_random_u64().unwrap();
+    let a2 = sys1.sys_random_u64().unwrap();
+    let b1 = sys2.sys_random_u64().unwrap();
+    let b2 = sys2.sys_random_u64().unwrap();
+
+    assert_eq!(a1, b1);
+    assert_eq!(a2, b2);
+    assert_ne!(a1, a2);
   }
 }
