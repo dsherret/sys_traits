@@ -216,6 +216,9 @@ pub fn real_home_dir_with_env(env: &impl EnvVar) -> Option<PathBuf> {
           }
           return Some(std::os::unix::ffi::OsStringExt::from_vec(bytes));
         }
+        if status == libc::EINTR {
+          continue;
+        }
         if status == libc::ERANGE && amt < MAX_BUF_SIZE {
           amt = amt.saturating_mul(2).min(MAX_BUF_SIZE);
           continue;
@@ -1332,23 +1335,40 @@ mod test {
       unix_timestamp_to_system_time(-1, 250_000_000).unwrap(),
       SystemTime::UNIX_EPOCH - Duration::from_millis(750)
     );
+    assert_eq!(
+      unix_timestamp_to_system_time(-10, 250_000_000).unwrap(),
+      SystemTime::UNIX_EPOCH - Duration::new(9, 750_000_000)
+    );
     // extreme values should not panic
     let _ = unix_timestamp_to_system_time(i64::MIN, 0);
     let _ = unix_timestamp_to_system_time(i64::MAX, 999_999_999);
+    // values outside i64 timespec range return InvalidData
+    assert_eq!(
+      unix_timestamp_to_system_time(i64::MAX, 1_000_000_000)
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidData
+    );
+    assert_eq!(
+      unix_timestamp_to_system_time(i64::MIN, -1)
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidData
+    );
   }
 
   #[cfg(unix)]
   #[test]
   fn test_changed_preserves_subsec_nanos() {
     use std::os::unix::fs::MetadataExt;
+    use std::time::Duration;
 
     let temp_dir = tempfile::tempdir().unwrap();
     let file_path = temp_dir.path().join("file.txt");
     RealSys.fs_write(&file_path, "data").unwrap();
     let std_meta = fs::metadata(&file_path).unwrap();
-    let expected =
-      unix_timestamp_to_system_time(std_meta.ctime(), std_meta.ctime_nsec())
-        .unwrap();
+    let expected = SystemTime::UNIX_EPOCH
+      + Duration::new(std_meta.ctime() as u64, std_meta.ctime_nsec() as u32);
     let real_meta = RealSys.fs_metadata(&file_path).unwrap();
     assert_eq!(real_meta.changed().unwrap(), expected);
   }
