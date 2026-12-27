@@ -47,7 +47,7 @@ pub trait EnvSetCurrentDir: BaseEnvSetCurrentDir {
   }
 }
 
-impl<T: BaseEnvSetCurrentDir> EnvSetCurrentDir for T {}
+impl<T: BaseEnvSetCurrentDir + ?Sized> EnvSetCurrentDir for T {}
 
 // == EnvVar ==
 
@@ -71,23 +71,20 @@ pub trait EnvVar: BaseEnvVar {
 
   /// Helper to get a path from an environment variable.
   fn env_var_path(&self, key: impl AsRef<OsStr>) -> Option<PathBuf> {
-    self
-      .env_var_os(key)
-      .and_then(|h| if h.is_empty() { None } else { Some(h) })
-      .map(|value| {
-        #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
-        {
-          impls::wasm_string_to_path(value.to_string_lossy().to_string())
-        }
-        #[cfg(any(not(target_arch = "wasm32"), not(feature = "wasm")))]
-        {
-          PathBuf::from(value)
-        }
-      })
+    self.env_var_os(key).filter(|h| !h.is_empty()).map(|value| {
+      #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+      {
+        impls::wasm_string_to_path(value.to_string_lossy().to_string())
+      }
+      #[cfg(any(not(target_arch = "wasm32"), not(feature = "wasm")))]
+      {
+        PathBuf::from(value)
+      }
+    })
   }
 }
 
-impl<T: BaseEnvVar> EnvVar for T {}
+impl<T: BaseEnvVar + ?Sized> EnvVar for T {}
 
 // == EnvVars ==
 
@@ -101,6 +98,7 @@ pub trait EnvVars {
   }
 }
 
+#[derive(Debug, Clone)]
 pub struct EnvVarsStrings<I>(I);
 
 impl<I: Iterator<Item = (OsString, OsString)>> Iterator for EnvVarsStrings<I> {
@@ -129,7 +127,7 @@ pub trait EnvRemoveVar: BaseEnvRemoveVar {
   }
 }
 
-impl<T: BaseEnvRemoveVar> EnvRemoveVar for T {}
+impl<T: BaseEnvRemoveVar + ?Sized> EnvRemoveVar for T {}
 
 // == EnvSetVar ==
 
@@ -144,7 +142,7 @@ pub trait EnvSetVar: BaseEnvSetVar {
   }
 }
 
-impl<T: BaseEnvSetVar> EnvSetVar for T {}
+impl<T: BaseEnvSetVar + ?Sized> EnvSetVar for T {}
 
 // == EnvUmask ==
 
@@ -189,7 +187,7 @@ type CustomFlagsValue = u32;
 #[cfg(not(windows))]
 type CustomFlagsValue = i32;
 
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 #[non_exhaustive] // so we can add properties without breaking people
@@ -346,7 +344,7 @@ pub trait FsCanonicalize: BaseFsCanonicalize {
   }
 }
 
-impl<T: BaseFsCanonicalize> FsCanonicalize for T {}
+impl<T: BaseFsCanonicalize + ?Sized> FsCanonicalize for T {}
 
 // == FsChown ==
 
@@ -372,7 +370,7 @@ pub trait FsChown: BaseFsChown {
   }
 }
 
-impl<T: BaseFsChown> FsChown for T {}
+impl<T: BaseFsChown + ?Sized> FsChown for T {}
 
 // == FsSymlinkChown ==
 
@@ -398,7 +396,7 @@ pub trait FsSymlinkChown: BaseFsSymlinkChown {
   }
 }
 
-impl<T: BaseFsSymlinkChown> FsSymlinkChown for T {}
+impl<T: BaseFsSymlinkChown + ?Sized> FsSymlinkChown for T {}
 
 // == FsCloneFile ==
 
@@ -418,7 +416,7 @@ pub trait FsCloneFile: BaseFsCloneFile {
   }
 }
 
-impl<T: BaseFsCloneFile> FsCloneFile for T {}
+impl<T: BaseFsCloneFile + ?Sized> FsCloneFile for T {}
 
 // == FsCopy ==
 
@@ -438,11 +436,11 @@ pub trait FsCopy: BaseFsCopy {
   }
 }
 
-impl<T: BaseFsCopy> FsCopy for T {}
+impl<T: BaseFsCopy + ?Sized> FsCopy for T {}
 
 // == FsCreateDir ==
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 #[non_exhaustive] // so we can add properties without breaking people
@@ -496,7 +494,7 @@ pub trait FsCreateDir: BaseFsCreateDir {
   }
 }
 
-impl<T: BaseFsCreateDir> FsCreateDir for T {}
+impl<T: BaseFsCreateDir + ?Sized> FsCreateDir for T {}
 
 // == FsCreateDirAll ==
 
@@ -512,7 +510,7 @@ pub trait FsCreateDirAll: BaseFsCreateDir {
   }
 }
 
-impl<T: BaseFsCreateDir> FsCreateDirAll for T {}
+impl<T: BaseFsCreateDir + ?Sized> FsCreateDirAll for T {}
 
 // == FsHardLink ==
 
@@ -531,7 +529,7 @@ pub trait FsHardLink: BaseFsHardLink {
   }
 }
 
-impl<T: BaseFsHardLink> FsHardLink for T {}
+impl<T: BaseFsHardLink + ?Sized> FsHardLink for T {}
 
 // == FsCreateJunction ==
 
@@ -555,7 +553,7 @@ pub trait FsCreateJunction: BaseFsCreateJunction {
   }
 }
 
-impl<T: BaseFsCreateJunction> FsCreateJunction for T {}
+impl<T: BaseFsCreateJunction + ?Sized> FsCreateJunction for T {}
 
 // == FsMetadata ==
 
@@ -706,7 +704,7 @@ pub trait FsMetadata: BaseFsMetadata {
   }
 }
 
-impl<T: BaseFsMetadata> FsMetadata for T {}
+impl<T: BaseFsMetadata + ?Sized> FsMetadata for T {}
 
 // == FsOpen ==
 
@@ -763,7 +761,7 @@ pub trait FsOpen: BaseFsOpen {
   }
 }
 
-impl<T: BaseFsOpen> FsOpen for T {}
+impl<T: BaseFsOpen + ?Sized> FsOpen for T {}
 
 // == FsRead ==
 
@@ -818,7 +816,7 @@ pub trait FsRead: BaseFsRead {
   }
 }
 
-impl<T: BaseFsRead> FsRead for T {}
+impl<T: BaseFsRead + ?Sized> FsRead for T {}
 
 // == FsReadDir ==
 
@@ -851,7 +849,7 @@ pub trait FsReadDir: BaseFsReadDir {
   }
 }
 
-impl<T: BaseFsReadDir> FsReadDir for T {}
+impl<T: BaseFsReadDir + ?Sized> FsReadDir for T {}
 
 // == FsReadLink ==
 
@@ -867,7 +865,7 @@ pub trait FsReadLink: BaseFsReadLink {
   }
 }
 
-impl<T: BaseFsReadLink> FsReadLink for T {}
+impl<T: BaseFsReadLink + ?Sized> FsReadLink for T {}
 
 // == FsRemoveDir ==
 
@@ -883,7 +881,7 @@ pub trait FsRemoveDir: BaseFsRemoveDir {
   }
 }
 
-impl<T: BaseFsRemoveDir> FsRemoveDir for T {}
+impl<T: BaseFsRemoveDir + ?Sized> FsRemoveDir for T {}
 
 // == FsRemoveDirAll ==
 
@@ -899,7 +897,7 @@ pub trait FsRemoveDirAll: BaseFsRemoveDirAll {
   }
 }
 
-impl<T: BaseFsRemoveDirAll> FsRemoveDirAll for T {}
+impl<T: BaseFsRemoveDirAll + ?Sized> FsRemoveDirAll for T {}
 
 // == FsRemoveFile ==
 
@@ -915,7 +913,7 @@ pub trait FsRemoveFile: BaseFsRemoveFile {
   }
 }
 
-impl<T: BaseFsRemoveFile> FsRemoveFile for T {}
+impl<T: BaseFsRemoveFile + ?Sized> FsRemoveFile for T {}
 
 // == FsRename ==
 
@@ -935,7 +933,7 @@ pub trait FsRename: BaseFsRename {
   }
 }
 
-impl<T: BaseFsRename> FsRename for T {}
+impl<T: BaseFsRename + ?Sized> FsRename for T {}
 
 // == FsSetFileTimes ==
 
@@ -961,7 +959,7 @@ pub trait FsSetFileTimes: BaseFsSetFileTimes {
   }
 }
 
-impl<T: BaseFsSetFileTimes> FsSetFileTimes for T {}
+impl<T: BaseFsSetFileTimes + ?Sized> FsSetFileTimes for T {}
 
 // == FsSetSymlinkFileTimes ==
 
@@ -987,7 +985,7 @@ pub trait FsSetSymlinkFileTimes: BaseFsSetSymlinkFileTimes {
   }
 }
 
-impl<T: BaseFsSetSymlinkFileTimes> FsSetSymlinkFileTimes for T {}
+impl<T: BaseFsSetSymlinkFileTimes + ?Sized> FsSetSymlinkFileTimes for T {}
 
 // == FsSetPermissions ==
 
@@ -1006,7 +1004,7 @@ pub trait FsSetPermissions: BaseFsSetPermissions {
   }
 }
 
-impl<T: BaseFsSetPermissions> FsSetPermissions for T {}
+impl<T: BaseFsSetPermissions + ?Sized> FsSetPermissions for T {}
 
 // == FsSymlinkDir ==
 
@@ -1027,7 +1025,7 @@ pub trait FsSymlinkDir: BaseFsSymlinkDir {
   }
 }
 
-impl<T: BaseFsSymlinkDir> FsSymlinkDir for T {}
+impl<T: BaseFsSymlinkDir + ?Sized> FsSymlinkDir for T {}
 
 // == FsSymlinkFile ==
 
@@ -1051,7 +1049,7 @@ pub trait FsSymlinkFile: BaseFsSymlinkFile {
   }
 }
 
-impl<T: BaseFsSymlinkFile> FsSymlinkFile for T {}
+impl<T: BaseFsSymlinkFile + ?Sized> FsSymlinkFile for T {}
 
 // == FsWrite ==
 
@@ -1071,7 +1069,7 @@ pub trait FsWrite: BaseFsWrite {
   }
 }
 
-impl<T: BaseFsWrite> FsWrite for T {}
+impl<T: BaseFsWrite + ?Sized> FsWrite for T {}
 
 // #### FILE SYSTEM FILE ####
 
@@ -1091,6 +1089,7 @@ pub trait FsFileIsTerminal {
   fn fs_file_is_terminal(&self) -> bool;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FsFileLockMode {
   Shared,
   Exclusive,
@@ -1118,7 +1117,7 @@ pub trait FsFileSetPermissions {
   fn fs_file_set_permissions(&mut self, mode: u32) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FsFileTimes {
   pub accessed: Option<SystemTime>,
   pub modified: Option<SystemTime>,
@@ -1134,8 +1133,8 @@ impl FsFileTimes {
     self
   }
 
-  pub fn modified(&mut self, accessed: SystemTime) -> &mut Self {
-    self.modified = Some(accessed);
+  pub fn modified(&mut self, modified: SystemTime) -> &mut Self {
+    self.modified = Some(modified);
     self
   }
 }
@@ -1186,4 +1185,26 @@ pub trait ProcessExit {
 
 pub trait ThreadSleep {
   fn thread_sleep(&self, duration: std::time::Duration);
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn test_derived_traits_on_public_option_types() {
+    assert_eq!(OpenOptions::new(), OpenOptions::default());
+    assert_eq!(CreateDirOptions::new(), CreateDirOptions::default());
+    assert_eq!(FsFileLockMode::Shared, FsFileLockMode::Shared);
+    assert_ne!(FsFileLockMode::Shared, FsFileLockMode::Exclusive);
+    let mode = FsFileLockMode::Exclusive;
+    let copied = mode;
+    assert_eq!(format!("{copied:?}"), "Exclusive");
+
+    let mut times = FsFileTimes::new();
+    times.accessed(SystemTime::UNIX_EPOCH);
+    times.modified(SystemTime::UNIX_EPOCH);
+    let copied_times = times;
+    assert_eq!(times, copied_times);
+  }
 }

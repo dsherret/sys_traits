@@ -33,6 +33,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use crate::BaseEnvSetCurrentDir;
 use crate::BaseFsCanonicalize;
 use crate::BaseFsChown;
 use crate::BaseFsCloneFile;
@@ -75,9 +76,12 @@ use crate::FsMetadataValue;
 use crate::FsRead;
 use crate::OpenOptions;
 
+use crate::boxed::BoxedFsDirEntry;
 use crate::boxed::BoxedFsFile;
 use crate::boxed::BoxedFsMetadataValue;
+use crate::boxed::FsMetadataBoxed;
 use crate::boxed::FsOpenBoxed;
+use crate::boxed::FsReadDirBoxed;
 
 /// An error that includes context about the operation that failed.
 #[derive(Debug)]
@@ -113,7 +117,11 @@ impl fmt::Display for OperationError {
   }
 }
 
-impl Error for OperationError {}
+impl Error for OperationError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    Some(&self.err)
+  }
+}
 
 /// The kind of context associated with an operation error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,9 +374,21 @@ fn err_with_two_paths(
   )
 }
 
+// == EnvSetCurrentDir ==
+
+impl<T: BaseEnvSetCurrentDir + ?Sized> SysWithPathsInErrors<'_, T> {
+  pub fn env_set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    self
+      .0
+      .base_env_set_current_dir(path)
+      .map_err(|e| err_with_path("set current directory", path, e))
+  }
+}
+
 // == FsCanonicalize ==
 
-impl<T: BaseFsCanonicalize> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsCanonicalize + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let path = path.as_ref();
     self
@@ -380,7 +400,7 @@ impl<T: BaseFsCanonicalize> SysWithPathsInErrors<'_, T> {
 
 // == FsChown ==
 
-impl<T: BaseFsChown> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsChown + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_chown(
     &self,
     path: impl AsRef<Path>,
@@ -397,7 +417,7 @@ impl<T: BaseFsChown> SysWithPathsInErrors<'_, T> {
 
 // == FsSymlinkChown ==
 
-impl<T: BaseFsSymlinkChown> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSymlinkChown + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_symlink_chown(
     &self,
     path: impl AsRef<Path>,
@@ -414,7 +434,7 @@ impl<T: BaseFsSymlinkChown> SysWithPathsInErrors<'_, T> {
 
 // == FsCloneFile ==
 
-impl<T: BaseFsCloneFile> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsCloneFile + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_clone_file(
     &self,
     from: impl AsRef<Path>,
@@ -431,7 +451,7 @@ impl<T: BaseFsCloneFile> SysWithPathsInErrors<'_, T> {
 
 // == FsCopy ==
 
-impl<T: BaseFsCopy> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsCopy + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_copy(
     &self,
     from: impl AsRef<Path>,
@@ -448,7 +468,7 @@ impl<T: BaseFsCopy> SysWithPathsInErrors<'_, T> {
 
 // == FsCreateDir ==
 
-impl<T: BaseFsCreateDir> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsCreateDir + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_create_dir(
     &self,
     path: impl AsRef<Path>,
@@ -478,7 +498,7 @@ impl<T: BaseFsCreateDir> SysWithPathsInErrors<'_, T> {
 
 // == FsHardLink ==
 
-impl<T: BaseFsHardLink> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsHardLink + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_hard_link(
     &self,
     src: impl AsRef<Path>,
@@ -495,7 +515,7 @@ impl<T: BaseFsHardLink> SysWithPathsInErrors<'_, T> {
 
 // == FsCreateJunction ==
 
-impl<T: BaseFsCreateJunction> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsCreateJunction + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_create_junction(
     &self,
     original: impl AsRef<Path>,
@@ -512,7 +532,7 @@ impl<T: BaseFsCreateJunction> SysWithPathsInErrors<'_, T> {
 
 // == FsMetadata ==
 
-impl<T: BaseFsMetadata> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsMetadata + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_metadata(&self, path: impl AsRef<Path>) -> io::Result<T::Metadata> {
     let path = path.as_ref();
     self
@@ -569,9 +589,35 @@ impl<T: BaseFsMetadata> SysWithPathsInErrors<'_, T> {
   }
 }
 
+// == FsMetadataBoxed ==
+
+impl<T: FsMetadataBoxed + ?Sized> SysWithPathsInErrors<'_, T> {
+  pub fn fs_metadata_boxed(
+    &self,
+    path: impl AsRef<Path>,
+  ) -> io::Result<BoxedFsMetadataValue> {
+    let path = path.as_ref();
+    self
+      .0
+      .fs_metadata_boxed(path)
+      .map_err(|e| err_with_path("stat", path, e))
+  }
+
+  pub fn fs_symlink_metadata_boxed(
+    &self,
+    path: impl AsRef<Path>,
+  ) -> io::Result<BoxedFsMetadataValue> {
+    let path = path.as_ref();
+    self
+      .0
+      .fs_symlink_metadata_boxed(path)
+      .map_err(|e| err_with_path("lstat", path, e))
+  }
+}
+
 // == FsOpen ==
 
-impl<T: BaseFsOpen> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsOpen + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_open(
     &self,
     path: impl AsRef<Path>,
@@ -605,7 +651,7 @@ impl<T: FsOpenBoxed + ?Sized> SysWithPathsInErrors<'_, T> {
 
 // == FsRead ==
 
-impl<T: BaseFsRead> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsRead + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_read(
     &self,
     path: impl AsRef<Path>,
@@ -642,22 +688,45 @@ impl<T: BaseFsRead> SysWithPathsInErrors<'_, T> {
 
 // == FsReadDir ==
 
-impl<T: BaseFsReadDir> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsReadDir + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_read_dir(
     &self,
     path: impl AsRef<Path>,
   ) -> io::Result<Box<dyn Iterator<Item = io::Result<T::ReadDirEntry>>>> {
     let path = path.as_ref();
-    self
+    let iter = self
       .0
       .base_fs_read_dir(path)
-      .map_err(|e| err_with_path("read directory", path, e))
+      .map_err(|e| err_with_path("read directory", path, e))?;
+    let path = path.to_path_buf();
+    Ok(Box::new(iter.map(move |res| {
+      res.map_err(|e| err_with_path("read directory", &path, e))
+    })))
+  }
+}
+
+// == FsReadDirBoxed ==
+
+impl<T: FsReadDirBoxed + ?Sized> SysWithPathsInErrors<'_, T> {
+  pub fn fs_read_dir_boxed(
+    &self,
+    path: impl AsRef<Path>,
+  ) -> io::Result<Box<dyn Iterator<Item = io::Result<BoxedFsDirEntry>>>> {
+    let path = path.as_ref();
+    let iter = self
+      .0
+      .fs_read_dir_boxed(path)
+      .map_err(|e| err_with_path("read directory", path, e))?;
+    let path = path.to_path_buf();
+    Ok(Box::new(iter.map(move |res| {
+      res.map_err(|e| err_with_path("read directory", &path, e))
+    })))
   }
 }
 
 // == FsReadLink ==
 
-impl<T: BaseFsReadLink> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsReadLink + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let path = path.as_ref();
     self
@@ -669,7 +738,7 @@ impl<T: BaseFsReadLink> SysWithPathsInErrors<'_, T> {
 
 // == FsRemoveDir ==
 
-impl<T: BaseFsRemoveDir> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsRemoveDir + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     self
@@ -681,7 +750,7 @@ impl<T: BaseFsRemoveDir> SysWithPathsInErrors<'_, T> {
 
 // == FsRemoveDirAll ==
 
-impl<T: BaseFsRemoveDirAll> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsRemoveDirAll + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     self
@@ -693,7 +762,7 @@ impl<T: BaseFsRemoveDirAll> SysWithPathsInErrors<'_, T> {
 
 // == FsRemoveFile ==
 
-impl<T: BaseFsRemoveFile> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsRemoveFile + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     self
@@ -705,7 +774,7 @@ impl<T: BaseFsRemoveFile> SysWithPathsInErrors<'_, T> {
 
 // == FsRename ==
 
-impl<T: BaseFsRename> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsRename + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_rename(
     &self,
     from: impl AsRef<Path>,
@@ -722,7 +791,7 @@ impl<T: BaseFsRename> SysWithPathsInErrors<'_, T> {
 
 // == FsSetFileTimes ==
 
-impl<T: BaseFsSetFileTimes> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSetFileTimes + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_set_file_times(
     &self,
     path: impl AsRef<Path>,
@@ -739,7 +808,7 @@ impl<T: BaseFsSetFileTimes> SysWithPathsInErrors<'_, T> {
 
 // == FsSetSymlinkFileTimes ==
 
-impl<T: BaseFsSetSymlinkFileTimes> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSetSymlinkFileTimes + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_set_symlink_file_times(
     &self,
     path: impl AsRef<Path>,
@@ -756,7 +825,7 @@ impl<T: BaseFsSetSymlinkFileTimes> SysWithPathsInErrors<'_, T> {
 
 // == FsSetPermissions ==
 
-impl<T: BaseFsSetPermissions> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSetPermissions + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_set_permissions(
     &self,
     path: impl AsRef<Path>,
@@ -772,7 +841,7 @@ impl<T: BaseFsSetPermissions> SysWithPathsInErrors<'_, T> {
 
 // == FsSymlinkDir ==
 
-impl<T: BaseFsSymlinkDir> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSymlinkDir + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_symlink_dir(
     &self,
     original: impl AsRef<Path>,
@@ -789,7 +858,7 @@ impl<T: BaseFsSymlinkDir> SysWithPathsInErrors<'_, T> {
 
 // == FsSymlinkFile ==
 
-impl<T: BaseFsSymlinkFile> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSymlinkFile + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_symlink_file(
     &self,
     original: impl AsRef<Path>,
@@ -806,7 +875,7 @@ impl<T: BaseFsSymlinkFile> SysWithPathsInErrors<'_, T> {
 
 // == FsWrite ==
 
-impl<T: BaseFsWrite> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsWrite + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_write(
     &self,
     path: impl AsRef<Path>,
@@ -825,6 +894,7 @@ mod tests {
   use super::*;
   use crate::impls::InMemorySys;
   use crate::FsCreateDir;
+  use crate::FsCreateDirAll;
   use crate::FsMetadata;
   use crate::FsRead;
   use crate::FsWrite;
@@ -1298,5 +1368,150 @@ mod tests {
     assert!(sys.with_paths_in_errors().fs_is_dir_no_err("/dir"));
     assert!(!sys.with_paths_in_errors().fs_is_dir_no_err("/dir/file.txt"));
     assert!(!sys.with_paths_in_errors().fs_is_dir_no_err("/nonexistent"));
+  }
+
+  #[test]
+  fn test_operation_error_source() {
+    let sys = InMemorySys::default();
+    let err = sys
+      .with_paths_in_errors()
+      .fs_read("/nonexistent")
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    let source = op_err.source().expect("expected source error");
+    let io_source = source.downcast_ref::<io::Error>().unwrap();
+    assert_eq!(io_source.kind(), io::ErrorKind::NotFound);
+  }
+
+  #[test]
+  fn test_env_set_current_dir_error() {
+    let sys = InMemorySys::new_with_cwd("/");
+    let err = sys
+      .with_paths_in_errors()
+      .env_set_current_dir("/missing")
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "set current directory");
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath("/missing".to_string())
+    );
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+  }
+
+  #[test]
+  fn test_dyn_trait_objects_with_paths_in_errors() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_create_dir_all("/dir").unwrap();
+    sys.fs_write("/dir/file.txt", b"hello").unwrap();
+
+    let read_sys: &dyn BaseFsRead = &sys;
+    assert_eq!(&*read_sys.fs_read("/dir/file.txt").unwrap(), b"hello");
+    assert_eq!(
+      &*read_sys
+        .with_paths_in_errors()
+        .fs_read_to_string("/dir/file.txt")
+        .unwrap(),
+      "hello"
+    );
+    let err = read_sys
+      .with_paths_in_errors()
+      .fs_read("/missing")
+      .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+    let meta_sys: &dyn FsMetadataBoxed = &sys;
+    let meta = meta_sys
+      .with_paths_in_errors()
+      .fs_metadata_boxed("/dir/file.txt")
+      .unwrap();
+    assert_eq!(meta.len(), 5);
+    let err = meta_sys
+      .with_paths_in_errors()
+      .fs_symlink_metadata_boxed("/missing")
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "lstat");
+
+    let read_dir_sys: &dyn FsReadDirBoxed = &sys;
+    let entries: Vec<_> = read_dir_sys
+      .with_paths_in_errors()
+      .fs_read_dir_boxed("/dir")
+      .unwrap()
+      .collect::<Result<_, _>>()
+      .unwrap();
+    assert_eq!(entries.len(), 1);
+  }
+
+  #[test]
+  fn test_fs_read_dir_wraps_iterator_item_errors() {
+    struct FailingEntryReadDirSys;
+
+    impl BaseFsReadDir for FailingEntryReadDirSys {
+      type ReadDirEntry = crate::impls::InMemoryDirEntry;
+
+      fn base_fs_read_dir(
+        &self,
+        _path: &Path,
+      ) -> io::Result<Box<dyn Iterator<Item = io::Result<Self::ReadDirEntry>>>>
+      {
+        Ok(Box::new(std::iter::once(Err(io::Error::new(
+          io::ErrorKind::PermissionDenied,
+          "entry error",
+        )))))
+      }
+    }
+
+    let sys = FailingEntryReadDirSys;
+    let err = sys
+      .with_paths_in_errors()
+      .fs_read_dir("/restricted")
+      .unwrap()
+      .next()
+      .unwrap()
+      .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "read directory");
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath("/restricted".to_string())
+    );
+
+    let boxed_sys: &dyn FsReadDirBoxed = &sys;
+    let err = boxed_sys
+      .with_paths_in_errors()
+      .fs_read_dir_boxed("/restricted")
+      .unwrap()
+      .next()
+      .unwrap()
+      .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "read directory");
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath("/restricted".to_string())
+    );
   }
 }

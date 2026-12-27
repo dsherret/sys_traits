@@ -145,7 +145,9 @@ pub trait FsOpenBoxed {
   ) -> io::Result<BoxedFsFile>;
 }
 
-impl<TFile: FsFile + 'static, T: BaseFsOpen<File = TFile>> FsOpenBoxed for T {
+impl<TFile: FsFile + 'static, T: BaseFsOpen<File = TFile> + ?Sized> FsOpenBoxed
+  for T
+{
   fn fs_open_boxed(
     &self,
     path: &Path,
@@ -278,7 +280,7 @@ pub trait FsMetadataBoxed {
   ) -> io::Result<BoxedFsMetadataValue>;
 }
 
-impl<T: BaseFsMetadata + 'static> FsMetadataBoxed for T {
+impl<T: BaseFsMetadata + 'static + ?Sized> FsMetadataBoxed for T {
   fn fs_metadata_boxed(&self, path: &Path) -> io::Result<BoxedFsMetadataValue> {
     let metadata = self.base_fs_metadata(path)?;
     Ok(BoxedFsMetadataValue(Box::new(metadata)))
@@ -293,7 +295,7 @@ impl<T: BaseFsMetadata + 'static> FsMetadataBoxed for T {
   }
 }
 
-// == FsReadDirBoxed ==
+// == BoxedFsDirEntry ==
 
 #[derive(Debug)]
 struct MappedMetadataFsDirEntry<T: FsDirEntry + 'static>(T);
@@ -367,7 +369,7 @@ pub trait EnvVarsBoxed {
     -> Box<dyn Iterator<Item = (OsString, OsString)>>;
 }
 
-impl<T: crate::EnvVars> EnvVarsBoxed for T
+impl<T: crate::EnvVars + ?Sized> EnvVarsBoxed for T
 where
   T::EnvVarsOs: 'static,
 {
@@ -387,7 +389,7 @@ pub trait FsReadDirBoxed {
   ) -> io::Result<Box<dyn Iterator<Item = io::Result<BoxedFsDirEntry>>>>;
 }
 
-impl<T: BaseFsReadDir> FsReadDirBoxed for T {
+impl<T: BaseFsReadDir + ?Sized> FsReadDirBoxed for T {
   fn fs_read_dir_boxed(
     &self,
     path: &Path,
