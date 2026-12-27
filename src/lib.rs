@@ -1361,7 +1361,7 @@ mod tests {
 
 #[cfg(doctest)]
 #[doc(hidden)]
-mod auto_impl_compile_fail_tests {
+pub mod auto_impl_compile_fail_tests {
   /// ```compile_fail
   /// #[sys_traits::auto_impl(unexpected)]
   /// pub trait BadArgs: Clone {}
