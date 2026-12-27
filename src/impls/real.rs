@@ -67,7 +67,7 @@ impl EnvUmask for RealSys {
 
     // SAFETY: libc calls
     unsafe {
-      // unfortuantely there's no way to get the umask without setting it
+      // unfortunately there's no way to get the umask without setting it
       // temporarily... so we set the value then restore it after
       let current_umask = umask(0o000 as mode_t);
       umask(current_umask);
