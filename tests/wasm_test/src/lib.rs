@@ -240,6 +240,34 @@ fn run() -> std::io::Result<()> {
       file.seek(std::io::SeekFrom::End(-1000)).unwrap_err().kind(),
       ErrorKind::InvalidInput
     );
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::Start(u64::MAX))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(
+      file.fs_file_set_len(u64::MAX).unwrap_err().kind(),
+      ErrorKind::InvalidInput
+    );
+  }
+
+  // open with write + truncate + no create truncates existing and fails on missing
+  {
+    let mut opts = OpenOptions::new();
+    opts.write = true;
+    opts.truncate = true;
+    assert_eq!(
+      sys.fs_open("missing_trunc.txt", &opts).unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    sys.fs_write("trunc_existing.txt", "before")?;
+    let mut file = sys.fs_open("trunc_existing.txt", &opts)?;
+    file.write_all(b"ok")?;
+    drop(file);
+    assert_eq!(sys.fs_read_to_string("trunc_existing.txt")?, "ok");
+    sys.fs_remove_file("trunc_existing.txt")?;
   }
 
   // open with write + create + no truncate creates if missing and preserves if existing

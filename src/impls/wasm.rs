@@ -738,7 +738,12 @@ impl BaseFsOpen for RealSys {
     let mode = options.mode;
 
     let fd = if options.create_new {
-      let flags = if options.read { "wx+" } else { "wx" };
+      let flags = match (options.append, options.read) {
+        (true, true) => "ax+",
+        (true, false) => "ax",
+        (false, true) => "wx+",
+        (false, false) => "wx",
+      };
       node_open_sync(&s, flags, mode).map_err(js_value_to_io_error)?
     } else if options.append {
       let flags = if options.read { "a+" } else { "a" };
@@ -1286,14 +1291,12 @@ impl std::io::Write for WasmFile {
 
 impl std::io::Read for WasmFile {
   fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-    let bytes_read = node_read_sync(
-      self.fd,
-      buf,
-      0,
-      buf.len() as u32,
-      Some(self.position as i64),
-    )
-    .map_err(js_value_to_io_error)? as usize;
+    let position = i64::try_from(self.position).map_err(|_| {
+      Error::new(ErrorKind::InvalidInput, "Read position exceeds i64::MAX")
+    })?;
+    let bytes_read =
+      node_read_sync(self.fd, buf, 0, buf.len() as u32, Some(position))
+        .map_err(js_value_to_io_error)? as usize;
     self.position = self.position.saturating_add(bytes_read as u64);
     Ok(bytes_read)
   }
@@ -1305,7 +1308,7 @@ fn fstat_size(fd: i32) -> Result<u64> {
     .map_err(js_value_to_io_error)?
     .as_f64()
     .ok_or_else(|| Error::new(ErrorKind::Other, "Invalid file size"))?;
-  if !size.is_finite() || size < 0.0 || size > u64::MAX as f64 {
+  if !size.is_finite() || size < 0.0 || size >= (1u128 << 64) as f64 {
     return Err(Error::new(ErrorKind::InvalidData, "File size out of range"));
   }
   Ok(size as u64)
@@ -1402,7 +1405,7 @@ fn js_value_to_io_error(js_value: wasm_bindgen::JsValue) -> Error {
         "EADDRNOTAVAIL" => Some(ErrorKind::AddrNotAvailable),
         "EBADF" => Some(ErrorKind::InvalidInput),
         "EINVAL" => Some(ErrorKind::InvalidInput),
-        "ELOOP" => Some(ErrorKind::FilesystemLoop),
+        "ELOOP" => Some(ErrorKind::InvalidInput),
         "ENAMETOOLONG" => Some(ErrorKind::InvalidInput),
         "EROFS" => Some(ErrorKind::ReadOnlyFilesystem),
         _ => None,
