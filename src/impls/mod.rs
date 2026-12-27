@@ -51,29 +51,17 @@ pub fn is_windows() -> bool {
 
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub type RealFsFile = wasm::WasmFile;
-#[cfg(all(
-  feature = "real",
-  not(target_arch = "wasm32"),
-  not(feature = "wasm")
-))]
+#[cfg(all(feature = "real", not(target_arch = "wasm32")))]
 pub type RealFsFile = real::RealFsFile;
 
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub type RealFsMetadata = wasm::WasmMetadata;
-#[cfg(all(
-  feature = "real",
-  not(target_arch = "wasm32"),
-  not(feature = "wasm")
-))]
+#[cfg(all(feature = "real", not(target_arch = "wasm32")))]
 pub type RealFsMetadata = real::RealFsMetadata;
 
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub type RealFsDirEntry = wasm::WasmFsDirEntry;
-#[cfg(all(
-  feature = "real",
-  not(target_arch = "wasm32"),
-  not(feature = "wasm")
-))]
+#[cfg(all(feature = "real", not(target_arch = "wasm32")))]
 pub type RealFsDirEntry = real::RealFsDirEntry;
 
 /// Helper that converts a string to a path for Wasm.
@@ -98,7 +86,7 @@ pub fn wasm_string_to_path(path: String) -> PathBuf {
       PathBuf::from(path)
     }
   }
-  #[cfg(not(target_arch = "wasm32"))]
+  #[cfg(any(not(target_arch = "wasm32"), not(feature = "wasm")))]
   {
     PathBuf::from(path)
   }
@@ -192,6 +180,19 @@ pub(super) fn strip_unc_prefix(path: PathBuf) -> PathBuf {
       }
     }
     _ => path,
+  }
+}
+
+#[cfg(all(test, feature = "real", not(target_arch = "wasm32")))]
+mod real_export_tests {
+  use super::RealFsDirEntry;
+  use super::RealFsFile;
+  use super::RealFsMetadata;
+
+  #[test]
+  fn real_type_aliases_exported_regardless_of_wasm_feature() {
+    fn assert_types<A, B, C>() {}
+    assert_types::<RealFsFile, RealFsMetadata, RealFsDirEntry>();
   }
 }
 

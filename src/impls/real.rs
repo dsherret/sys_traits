@@ -362,7 +362,7 @@ impl BaseFsCreateJunction for RealSys {
         "Enable the 'winapi' feature in sys_traits for junction support.",
       ))
     }
-    #[cfg(unix)]
+    #[cfg(not(target_os = "windows"))]
     {
       _ = (original, junction);
       Err(Error::new(
@@ -1123,7 +1123,10 @@ fn known_folder(folder_id: *const windows_sys::core::GUID) -> Option<PathBuf> {
 mod test {
   use super::*;
 
-  #[cfg(any(feature = "winapi", feature = "libc"))]
+  #[cfg(any(
+    all(target_os = "windows", feature = "winapi"),
+    all(unix, feature = "libc")
+  ))]
   #[test]
   fn test_known_folders() {
     assert!(RealSys.env_cache_dir().is_some());
@@ -1161,7 +1164,7 @@ mod test {
     assert!(RealSys.sys_time_now().elapsed().is_ok());
   }
 
-  #[cfg(any(feature = "winapi", feature = "libc"))]
+  #[cfg(any(all(windows, feature = "winapi"), all(unix, feature = "libc")))]
   #[test]
   fn lock_file() {
     let sys = RealSys;
@@ -1189,7 +1192,7 @@ mod test {
     RealSys.fs_write(path.join("file.txt"), "data").unwrap();
     let result =
       RealSys.fs_clone_file(path.join("file.txt"), path.join("cloned.txt"));
-    if cfg!(target_vendor = "apple") {
+    if cfg!(all(target_vendor = "apple", feature = "libc")) {
       assert!(result.is_ok());
       assert_eq!(
         RealSys.fs_read_to_string(path.join("cloned.txt")).unwrap(),
