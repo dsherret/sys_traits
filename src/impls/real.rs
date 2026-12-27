@@ -776,9 +776,17 @@ impl BaseFsSymlinkDir for RealSys {
     {
       std::os::windows::fs::symlink_dir(original, link)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
       std::os::unix::fs::symlink(original, link)
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    {
+      _ = (original, link);
+      Err(Error::new(
+        ErrorKind::Unsupported,
+        "Creating symlinks is not supported on this platform",
+      ))
     }
   }
 }
@@ -793,9 +801,17 @@ impl BaseFsSymlinkFile for RealSys {
     {
       std::os::windows::fs::symlink_file(original, link)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
       std::os::unix::fs::symlink(original, link)
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    {
+      _ = (original, link);
+      Err(Error::new(
+        ErrorKind::Unsupported,
+        "Creating symlinks is not supported on this platform",
+      ))
     }
   }
 }
@@ -1164,19 +1180,42 @@ mod test {
     assert!(RealSys.sys_time_now().elapsed().is_ok());
   }
 
-  #[cfg(any(all(windows, feature = "winapi"), all(unix, feature = "libc")))]
   #[test]
   fn lock_file() {
     let sys = RealSys;
     let mut file = sys.fs_open("Cargo.toml", &OpenOptions::new_read()).unwrap();
-    file.fs_file_lock(FsFileLockMode::Shared).unwrap();
-    file.fs_file_unlock().unwrap();
-    file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
-    file.fs_file_unlock().unwrap();
-    file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
-    file.fs_file_unlock().unwrap();
-    file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
-    file.fs_file_unlock().unwrap();
+    if cfg!(any(
+      all(windows, feature = "winapi"),
+      all(unix, feature = "libc")
+    )) {
+      file.fs_file_lock(FsFileLockMode::Shared).unwrap();
+      file.fs_file_unlock().unwrap();
+      file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
+      file.fs_file_unlock().unwrap();
+      file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
+      file.fs_file_unlock().unwrap();
+      file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
+      file.fs_file_unlock().unwrap();
+    } else {
+      assert_eq!(
+        file
+          .fs_file_lock(FsFileLockMode::Shared)
+          .unwrap_err()
+          .kind(),
+        ErrorKind::Unsupported
+      );
+      assert_eq!(
+        file
+          .fs_file_try_lock(FsFileLockMode::Exclusive)
+          .unwrap_err()
+          .kind(),
+        ErrorKind::Unsupported
+      );
+      assert_eq!(
+        file.fs_file_unlock().unwrap_err().kind(),
+        ErrorKind::Unsupported
+      );
+    }
   }
 
   #[test]
