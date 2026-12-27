@@ -55,8 +55,10 @@ changing the process current directory. Clones of the wrapper share current
 directory changes.
 
 ```rs
-use sys_traits::impls::{CwdSys, RealSys};
-use sys_traits::{EnvSetCurrentDir, FsRead};
+use sys_traits::EnvSetCurrentDir;
+use sys_traits::FsRead;
+use sys_traits::impls::CwdSys;
+use sys_traits::impls::RealSys;
 
 let sys = CwdSys::new(RealSys)?;
 sys.env_set_current_dir("/project")?;
