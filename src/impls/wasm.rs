@@ -121,13 +121,13 @@ extern "C" {
     buffer: &[u8],
     offset: u32,
     length: u32,
-    position: Option<i32>,
+    position: Option<f64>,
   ) -> std::result::Result<u32, JsValue>;
 
   #[wasm_bindgen(js_name = fstatSync, catch)]
   fn node_fstat_sync(fd: i32) -> std::result::Result<Stats, JsValue>;
   #[wasm_bindgen(js_name = ftruncateSync, catch)]
-  fn node_ftruncate_sync(fd: i32, len: u32)
+  fn node_ftruncate_sync(fd: i32, len: f64)
     -> std::result::Result<(), JsValue>;
   #[wasm_bindgen(js_name = fsyncSync, catch)]
   fn node_fsync_sync(fd: i32) -> std::result::Result<(), JsValue>;
@@ -294,9 +294,11 @@ impl EnvSetUmask for RealSys {
 impl EnvCacheDir for RealSys {
   fn env_cache_dir(&self) -> Option<PathBuf> {
     if is_windows() {
-      self
-        .env_var_path("USERPROFILE")
-        .map(|dir| dir.join("AppData/Local"))
+      self.env_var_path("LOCALAPPDATA").or_else(|| {
+        self
+          .env_var_path("USERPROFILE")
+          .map(|dir| dir.join("AppData/Local"))
+      })
     } else if NODE_PROCESS_PLATFORM.with(|env| env == "darwin") {
       self.env_home_dir().map(|h| h.join("Library/Caches"))
     } else {
@@ -585,8 +587,26 @@ fn not_supported_windows(name: &str) -> std::io::Error {
 fn parse_date_prop(value: &JsValue, prop: &'static str) -> Result<SystemTime> {
   let m = get_prop(value, prop)?;
   if let Some(date) = m.dyn_ref::<js_sys::Date>() {
-    let ms = date.get_time() as u64;
-    Ok(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms))
+    let ms = date.get_time();
+    if !ms.is_finite() {
+      return Err(Error::new(
+        ErrorKind::InvalidData,
+        format!("{} is not a valid date", prop),
+      ));
+    }
+    let time = if ms >= 0.0 {
+      SystemTime::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_millis(ms as u64))
+    } else {
+      SystemTime::UNIX_EPOCH
+        .checked_sub(std::time::Duration::from_millis((-ms) as u64))
+    };
+    time.ok_or_else(|| {
+      Error::new(
+        ErrorKind::InvalidData,
+        format!("{} is out of range for SystemTime", prop),
+      )
+    })
   } else if m.is_null() {
     Err(Error::new(
       ErrorKind::Unsupported,
@@ -715,43 +735,60 @@ impl BaseFsOpen for RealSys {
     options: &OpenOptions,
   ) -> std::io::Result<WasmFile> {
     let s = wasm_path_to_str(path).into_owned();
-
-    // Convert OpenOptions to Node.js flags
-    let flags = if options.create_new {
-      "wx" // This should produce EEXIST if file exists
-    } else if options.append {
-      "a"
-    } else if options.write && options.create && options.truncate {
-      "w"
-    } else if options.write && options.create {
-      // TODO: this should really create the file, but
-      // i don't think there's a mode that does write + create + no append + no truncate.
-      "r+"
-    } else if options.write {
-      "r+"
-    } else {
-      "r"
-    };
-
     let mode = options.mode;
-    let fd = node_open_sync(&s, flags, mode).map_err(js_value_to_io_error)?;
 
-    // Set initial position based on flags
-    let initial_position = if options.append {
-      // For append mode, start at the end of the file
-      let metadata = node_fstat_sync(fd).map_err(js_value_to_io_error)?;
-      js_sys::Reflect::get(&metadata, &JsValue::from_str("size"))
-        .map_err(js_value_to_io_error)?
-        .as_f64()
-        .unwrap_or(0.0) as u64
+    let fd = if options.create_new {
+      let flags = if options.read { "wx+" } else { "wx" };
+      node_open_sync(&s, flags, mode).map_err(js_value_to_io_error)?
+    } else if options.append {
+      let flags = if options.read { "a+" } else { "a" };
+      node_open_sync(&s, flags, mode).map_err(js_value_to_io_error)?
+    } else if options.write && options.create && options.truncate {
+      let flags = if options.read { "w+" } else { "w" };
+      node_open_sync(&s, flags, mode).map_err(js_value_to_io_error)?
+    } else if options.write && options.create {
+      // open existing file without truncating, creating it if missing
+      match node_open_sync(&s, "r+", mode) {
+        Ok(fd) => fd,
+        Err(err) => {
+          let io_err = js_value_to_io_error(err);
+          if io_err.kind() == ErrorKind::NotFound {
+            let create_flags = if options.read { "wx+" } else { "wx" };
+            match node_open_sync(&s, create_flags, mode) {
+              Ok(fd) => fd,
+              Err(create_err) => {
+                let create_io_err = js_value_to_io_error(create_err);
+                if create_io_err.kind() == ErrorKind::AlreadyExists {
+                  node_open_sync(&s, "r+", mode)
+                    .map_err(js_value_to_io_error)?
+                } else {
+                  return Err(create_io_err);
+                }
+              }
+            }
+          } else {
+            return Err(io_err);
+          }
+        }
+      }
+    } else if options.write {
+      let fd = node_open_sync(&s, "r+", mode).map_err(js_value_to_io_error)?;
+      if options.truncate {
+        if let Err(err) = node_ftruncate_sync(fd, 0.0) {
+          let _ = node_close_sync(fd);
+          return Err(js_value_to_io_error(err));
+        }
+      }
+      fd
     } else {
-      0
+      node_open_sync(&s, "r", mode).map_err(js_value_to_io_error)?
     };
 
     Ok(WasmFile {
       fd,
       path: s,
-      position: initial_position,
+      position: 0,
+      append: options.append,
     })
   }
 }
@@ -906,7 +943,7 @@ impl FsDirEntry for WasmFsDirEntry {
   fn metadata(&self) -> std::io::Result<Self::Metadata> {
     let path = self.path();
     let s = wasm_path_to_str(&path);
-    match node_stat_sync(&s) {
+    match node_lstat_sync(&s) {
       Ok(v) => Ok(WasmMetadata(v)),
       Err(e) => Err(js_value_to_io_error(e)),
     }
@@ -963,23 +1000,25 @@ impl BaseFsSetFileTimes for RealSys {
     atime: SystemTime,
     mtime: SystemTime,
   ) -> Result<()> {
-    let atime_secs = system_time_to_secs(atime)?;
-    let mtime_secs = system_time_to_secs(mtime)?;
+    let atime_secs = system_time_to_secs(atime);
+    let mtime_secs = system_time_to_secs(mtime);
     node_utimes_sync(&wasm_path_to_str(path), atime_secs, mtime_secs)
       .map_err(js_value_to_io_error)
   }
 }
 
-fn system_time_to_secs(system_time: SystemTime) -> Result<f64> {
-  let duration_since_epoch = system_time
-    .duration_since(SystemTime::UNIX_EPOCH)
-    .map_err(|_| {
-      Error::new(ErrorKind::InvalidInput, "SystemTime before UNIX EPOCH")
-    })?;
-  let secs = duration_since_epoch.as_secs() as f64
-    + duration_since_epoch.subsec_nanos() as f64 / 1_000_000_000.0;
-
-  Ok(secs)
+fn system_time_to_secs(system_time: SystemTime) -> f64 {
+  match system_time.duration_since(SystemTime::UNIX_EPOCH) {
+    Ok(duration) => {
+      duration.as_secs() as f64
+        + duration.subsec_nanos() as f64 / 1_000_000_000.0
+    }
+    Err(err) => {
+      let duration = err.duration();
+      -(duration.as_secs() as f64
+        + duration.subsec_nanos() as f64 / 1_000_000_000.0)
+    }
+  }
 }
 
 impl BaseFsSetSymlinkFileTimes for RealSys {
@@ -1056,12 +1095,15 @@ impl BaseFsWrite for RealSys {
 
 // ==== File System File ====
 
+const MAX_SAFE_JS_INT: u64 = (1u64 << 53) - 1;
+
 #[derive(Debug)]
 pub struct WasmFile {
   fd: i32,
   #[allow(dead_code)]
   path: String,
   position: u64,
+  append: bool,
 }
 
 impl Drop for WasmFile {
@@ -1106,7 +1148,13 @@ impl FsFileLock for WasmFile {
 
 impl FsFileSetLen for WasmFile {
   fn fs_file_set_len(&mut self, size: u64) -> std::io::Result<()> {
-    node_ftruncate_sync(self.fd, size as u32).map_err(js_value_to_io_error)
+    if size > MAX_SAFE_JS_INT {
+      return Err(Error::new(
+        ErrorKind::InvalidInput,
+        "File size exceeds JavaScript MAX_SAFE_INTEGER",
+      ));
+    }
+    node_ftruncate_sync(self.fd, size as f64).map_err(js_value_to_io_error)
   }
 }
 
@@ -1147,8 +1195,8 @@ impl FsFileSetTimes for WasmFile {
         return Ok(());
       }
     };
-    let atime_secs = system_time_to_secs(atime)?;
-    let mtime_secs = system_time_to_secs(mtime)?;
+    let atime_secs = system_time_to_secs(atime);
+    let mtime_secs = system_time_to_secs(mtime);
     node_futimes_sync(self.fd, atime_secs, mtime_secs)
       .map_err(js_value_to_io_error)
   }
@@ -1170,22 +1218,28 @@ impl FsFileSyncData for WasmFile {
 
 impl std::io::Seek for WasmFile {
   fn seek(&mut self, pos: std::io::SeekFrom) -> Result<u64> {
-    let new_position = match pos {
-      std::io::SeekFrom::Start(offset) => offset,
+    let new_position: i128 = match pos {
+      std::io::SeekFrom::Start(offset) => i128::from(offset),
       std::io::SeekFrom::End(offset) => {
-        // We need to get file size first
-        let metadata =
-          node_fstat_sync(self.fd).map_err(js_value_to_io_error)?;
-        let size = js_sys::Reflect::get(&metadata, &JsValue::from_str("size"))
-          .map_err(js_value_to_io_error)?
-          .as_f64()
-          .unwrap_or(0.0) as u64;
-        (size as i64 + offset) as u64
+        let size = fstat_size(self.fd)?;
+        i128::from(size) + i128::from(offset)
       }
       std::io::SeekFrom::Current(offset) => {
-        (self.position as i64 + offset) as u64
+        i128::from(self.position) + i128::from(offset)
       }
     };
+    if new_position < 0 {
+      return Err(Error::new(
+        ErrorKind::InvalidInput,
+        "Seeking before start of file",
+      ));
+    }
+    let new_position = u64::try_from(new_position)
+      .ok()
+      .filter(|&p| p <= i64::MAX as u64)
+      .ok_or_else(|| {
+        Error::new(ErrorKind::InvalidInput, "Seek position exceeds i64::MAX")
+      })?;
     self.position = new_position;
     Ok(new_position)
   }
@@ -1193,15 +1247,35 @@ impl std::io::Seek for WasmFile {
 
 impl std::io::Write for WasmFile {
   fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    if buf.is_empty() {
+      return Ok(0);
+    }
+    if self.append {
+      let bytes_written =
+        node_write_sync(self.fd, buf, 0, buf.len() as u32, None)
+          .map_err(js_value_to_io_error)? as usize;
+      if let Ok(size) = fstat_size(self.fd) {
+        self.position = size;
+      } else {
+        self.position = self.position.saturating_add(bytes_written as u64);
+      }
+      return Ok(bytes_written);
+    }
+    if self.position > MAX_SAFE_JS_INT {
+      return Err(Error::new(
+        ErrorKind::InvalidInput,
+        "Write position exceeds JavaScript MAX_SAFE_INTEGER",
+      ));
+    }
     let bytes_written = node_write_sync(
       self.fd,
       buf,
       0,
       buf.len() as u32,
-      Some(self.position as i32),
+      Some(self.position as f64),
     )
     .map_err(js_value_to_io_error)? as usize;
-    self.position += bytes_written as u64;
+    self.position = self.position.saturating_add(bytes_written as u64);
     Ok(bytes_written)
   }
 
@@ -1220,9 +1294,21 @@ impl std::io::Read for WasmFile {
       Some(self.position as i64),
     )
     .map_err(js_value_to_io_error)? as usize;
-    self.position += bytes_read as u64;
+    self.position = self.position.saturating_add(bytes_read as u64);
     Ok(bytes_read)
   }
+}
+
+fn fstat_size(fd: i32) -> Result<u64> {
+  let metadata = node_fstat_sync(fd).map_err(js_value_to_io_error)?;
+  let size = js_sys::Reflect::get(&metadata, &JsValue::from_str("size"))
+    .map_err(js_value_to_io_error)?
+    .as_f64()
+    .ok_or_else(|| Error::new(ErrorKind::Other, "Invalid file size"))?;
+  if !size.is_finite() || size < 0.0 || size > u64::MAX as f64 {
+    return Err(Error::new(ErrorKind::InvalidData, "File size out of range"));
+  }
+  Ok(size as u64)
 }
 
 // ==== System ====
@@ -1302,8 +1388,9 @@ fn js_value_to_io_error(js_value: wasm_bindgen::JsValue) -> Error {
         "ENOENT" => Some(ErrorKind::NotFound),
         "EEXIST" => Some(ErrorKind::AlreadyExists),
         "EACCES" | "EPERM" => Some(ErrorKind::PermissionDenied),
-        "EISDIR" => Some(ErrorKind::InvalidInput),
-        "ENOTDIR" => Some(ErrorKind::NotFound),
+        "EISDIR" => Some(ErrorKind::IsADirectory),
+        "ENOTDIR" => Some(ErrorKind::NotADirectory),
+        "ENOTEMPTY" => Some(ErrorKind::DirectoryNotEmpty),
         "ENOSPC" => Some(ErrorKind::StorageFull),
         "EMFILE" | "ENFILE" => Some(ErrorKind::Other), // Too many open files
         "ENOTSUP" | "EOPNOTSUPP" => Some(ErrorKind::Unsupported),
@@ -1315,9 +1402,9 @@ fn js_value_to_io_error(js_value: wasm_bindgen::JsValue) -> Error {
         "EADDRNOTAVAIL" => Some(ErrorKind::AddrNotAvailable),
         "EBADF" => Some(ErrorKind::InvalidInput),
         "EINVAL" => Some(ErrorKind::InvalidInput),
-        "ELOOP" => Some(ErrorKind::InvalidInput),
+        "ELOOP" => Some(ErrorKind::FilesystemLoop),
         "ENAMETOOLONG" => Some(ErrorKind::InvalidInput),
-        "EROFS" => Some(ErrorKind::PermissionDenied),
+        "EROFS" => Some(ErrorKind::ReadOnlyFilesystem),
         _ => None,
       }
     } else if error_name == "NotFound" {
