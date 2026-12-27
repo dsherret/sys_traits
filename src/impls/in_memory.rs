@@ -15,9 +15,9 @@ use crate::*;
 #[derive(Debug, Clone)]
 pub struct InMemoryFile {
   sys: InMemorySys,
-  path: PathBuf,
   inner: Arc<RwLock<FileInner>>,
   pos: usize,
+  append: bool,
 }
 
 impl FsFile for InMemoryFile {}
@@ -856,9 +856,23 @@ impl BaseFsOpen for InMemorySys {
     let time_now = inner.time_now();
     let umask = inner.umask;
     let path = inner.to_absolute_path(path);
-    // follow symlinks
-    let path = match inner.lookup_entry_detail(&path)? {
-      LookupEntry::Found(path, _) | LookupEntry::NotFound(path) => path,
+    let path = if options.create_new {
+      // create_new must reject any existing entry, including dangling symlinks
+      match inner.lookup_entry_detail_no_follow(&path)? {
+        LookupNoFollowEntry::Found(_, _)
+        | LookupNoFollowEntry::Symlink { .. } => {
+          return Err(Error::new(
+            ErrorKind::AlreadyExists,
+            "File already exists (create_new=true)",
+          ));
+        }
+        LookupNoFollowEntry::NotFound(path) => path,
+      }
+    } else {
+      // follow symlinks
+      match inner.lookup_entry_detail(&path)? {
+        LookupEntry::Found(path, _) | LookupEntry::NotFound(path) => path,
+      }
     };
 
     // Edge case: If `parent()` is None, path might be root or invalid
@@ -901,18 +915,27 @@ impl BaseFsOpen for InMemorySys {
           Ok(InMemoryFile {
             sys: self.clone(),
             inner: f.inner.clone(),
-            path,
             pos: if options.append {
               f.inner.read().data.len()
             } else {
               0
             },
+            append: options.append,
           })
         }
-        _ => Err(Error::new(ErrorKind::Other, "Path is not a file")),
+        _ => {
+          if options.create_new {
+            Err(Error::new(
+              ErrorKind::AlreadyExists,
+              "File already exists (create_new=true)",
+            ))
+          } else {
+            Err(Error::new(ErrorKind::Other, "Path is not a file"))
+          }
+        }
       },
       Err(insert_pos) => {
-        if !options.create {
+        if !options.create && !options.create_new {
           return Err(Error::new(ErrorKind::NotFound, "File not found"));
         }
         let new_file = File {
@@ -929,12 +952,8 @@ impl BaseFsOpen for InMemorySys {
         let result = InMemoryFile {
           sys: self.clone(),
           inner: new_file.inner.clone(),
-          path,
-          pos: if options.append {
-            new_file.inner.read().data.len()
-          } else {
-            0
-          },
+          pos: 0,
+          append: options.append,
         };
         parent
           .entries
@@ -1516,18 +1535,29 @@ impl FsFileIsTerminal for InMemoryFile {
 
 impl FsFileSetLen for InMemoryFile {
   fn fs_file_set_len(&mut self, size: u64) -> std::io::Result<()> {
+    let size = usize::try_from(size).map_err(|_| {
+      Error::new(ErrorKind::InvalidInput, "File size exceeds usize::MAX")
+    })?;
+    let time = self.sys.sys_time_now();
     let mut inner = self.inner.write();
-    inner.data.resize(size as usize, 0);
+    inner.data.resize(size, 0);
+    inner.modified = time;
     Ok(())
   }
 }
 
 impl FsFileMetadata for InMemoryFile {
   fn fs_file_metadata(&self) -> std::io::Result<BoxedFsMetadataValue> {
-    self
-      .sys
-      .base_fs_metadata(&self.path)
-      .map(BoxedFsMetadataValue::new)
+    let inner = self.inner.read();
+    Ok(BoxedFsMetadataValue::new(InMemoryMetadata {
+      file_type: FileType::File,
+      len: inner.data.len() as u64,
+      accessed: inner.accessed,
+      changed: inner.changed,
+      created: inner.created,
+      modified: inner.modified,
+      mode: inner.mode,
+    }))
   }
 }
 
@@ -1568,38 +1598,49 @@ impl FsFileSyncData for InMemoryFile {
 
 impl std::io::Seek for InMemoryFile {
   fn seek(&mut self, pos: std::io::SeekFrom) -> Result<u64> {
-    match pos {
-      std::io::SeekFrom::Start(n) => {
-        self.pos = n as usize;
-      }
+    let new_pos: i128 = match pos {
+      std::io::SeekFrom::Start(n) => i128::from(n),
       std::io::SeekFrom::End(n) => {
-        let inner = self.inner.read();
-        if -n > inner.data.len() as i64 {
-          return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "Seeking before start of file",
-          ));
-        }
-        self.pos = (inner.data.len() as i64 + n) as usize;
+        let len = self.inner.read().data.len();
+        (len as i128) + i128::from(n)
       }
-      std::io::SeekFrom::Current(n) => {
-        self.pos = self.pos.wrapping_add(n as usize);
-      }
+      std::io::SeekFrom::Current(n) => (self.pos as i128) + i128::from(n),
+    };
+    if new_pos < 0 {
+      return Err(Error::new(
+        ErrorKind::InvalidInput,
+        "Seeking before start of file",
+      ));
     }
+    self.pos = usize::try_from(new_pos).map_err(|_| {
+      Error::new(ErrorKind::InvalidInput, "Seek position exceeds usize::MAX")
+    })?;
     Ok(self.pos as u64)
   }
 }
 
 impl std::io::Write for InMemoryFile {
   fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    if buf.is_empty() {
+      if self.append {
+        self.pos = self.inner.read().data.len();
+      }
+      return Ok(0);
+    }
     let time = self.sys.sys_time_now();
     let mut inner = self.inner.write();
-    if self.pos > inner.data.len() {
-      inner.data.resize(self.pos, 0);
+    if self.append {
+      self.pos = inner.data.len();
     }
-    inner.data.splice(self.pos.., buf.as_ref().iter().cloned());
+    let end = self.pos.checked_add(buf.len()).ok_or_else(|| {
+      Error::new(ErrorKind::InvalidInput, "Write position overflow")
+    })?;
+    if end > inner.data.len() {
+      inner.data.resize(end, 0);
+    }
+    inner.data[self.pos..end].copy_from_slice(buf);
     inner.modified = time;
-    self.pos += buf.as_ref().len();
+    self.pos = end;
     Ok(buf.len())
   }
 
@@ -2435,5 +2476,132 @@ mod tests {
     sys.fs_symlink_dir("/dir/a", "/dir/b").unwrap();
     let err = sys.fs_metadata("/dir/a/file.txt").unwrap_err();
     assert!(err.to_string().contains("Symlink loop detected"), "{err}");
+  }
+
+  #[test]
+  fn test_write_overwrites_in_place_without_truncating() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_write("/file.txt", b"hello world").unwrap();
+
+    let mut file = sys
+      .fs_open(
+        "/file.txt",
+        &OpenOptions {
+          write: true,
+          ..Default::default()
+        },
+      )
+      .unwrap();
+    file.write_all(b"H").unwrap();
+    file.seek(std::io::SeekFrom::Start(6)).unwrap();
+    file.write_all(b"W").unwrap();
+    // empty write past EOF does not extend the file
+    file.seek(std::io::SeekFrom::End(5)).unwrap();
+    assert_eq!(file.write(b"").unwrap(), 0);
+
+    assert_eq!(&*sys.fs_read_to_string("/file.txt").unwrap(), "Hello World");
+  }
+
+  #[test]
+  fn test_append_writes_at_eof_after_seek_and_concurrent_writes() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_write("/log.txt", b"a").unwrap();
+
+    let mut handle1 =
+      sys.fs_open("/log.txt", &OpenOptions::new_append()).unwrap();
+    let mut handle2 =
+      sys.fs_open("/log.txt", &OpenOptions::new_append()).unwrap();
+
+    handle2.write_all(b"b").unwrap();
+    handle1.seek(std::io::SeekFrom::Start(0)).unwrap();
+    handle1.write_all(b"c").unwrap();
+
+    assert_eq!(&*sys.fs_read_to_string("/log.txt").unwrap(), "abc");
+  }
+
+  #[test]
+  fn test_seek_underflow_and_extreme_offsets() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_write("/file.txt", b"abc").unwrap();
+    let mut file = sys.fs_open("/file.txt", &OpenOptions::new_read()).unwrap();
+
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::Current(-1))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::End(i64::MIN))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(file.pos, 0);
+  }
+
+  #[test]
+  fn test_fs_file_metadata_survives_rename_and_unlink() {
+    let sys = InMemorySys::new_with_cwd("/");
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+    sys.set_time(Some(t0));
+    sys.fs_write("/orig.txt", b"hello").unwrap();
+
+    let mut file = sys.fs_open("/orig.txt", &OpenOptions::new_read()).unwrap();
+    sys.fs_rename("/orig.txt", "/moved.txt").unwrap();
+    sys.fs_remove_file("/moved.txt").unwrap();
+
+    let meta = file.fs_file_metadata().unwrap();
+    assert_eq!(meta.file_type(), FileType::File);
+    assert_eq!(meta.len(), 5);
+    assert_eq!(meta.modified().unwrap(), t0);
+
+    sys.set_time(Some(t1));
+    file.fs_file_set_len(2).unwrap();
+    let meta = file.fs_file_metadata().unwrap();
+    assert_eq!(meta.len(), 2);
+    assert_eq!(meta.modified().unwrap(), t1);
+  }
+
+  #[test]
+  fn test_open_create_new_semantics() {
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_create_dir_all("/dir").unwrap();
+
+    // create_new succeeds even when create is false
+    let mut opts = OpenOptions::new();
+    opts.write = true;
+    opts.create_new = true;
+    let mut file = sys.fs_open("/new.txt", &opts).unwrap();
+    file.write_all(b"created").unwrap();
+    drop(file);
+    assert_eq!(&*sys.fs_read_to_string("/new.txt").unwrap(), "created");
+
+    // fails with AlreadyExists on existing file without truncating
+    opts.truncate = true;
+    assert_eq!(
+      sys.fs_open("/new.txt", &opts).unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+    assert_eq!(&*sys.fs_read_to_string("/new.txt").unwrap(), "created");
+
+    // fails with AlreadyExists on existing directory
+    assert_eq!(
+      sys.fs_open("/dir", &opts).unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+
+    // fails with AlreadyExists on dangling symlink without creating target
+    sys
+      .fs_symlink_file("/missing_target.txt", "/dangling")
+      .unwrap();
+    assert_eq!(
+      sys.fs_open("/dangling", &opts).unwrap_err().kind(),
+      ErrorKind::AlreadyExists
+    );
+    assert!(!sys.fs_exists("/missing_target.txt").unwrap());
   }
 }
