@@ -188,9 +188,11 @@ enum LookupNoFollowEntry<'a> {
 
 enum LookupUntilSymlinkEntry<'a> {
   Done(LookupNoFollowEntry<'a>),
-  /// A symlink was found before the final component. Contains the
-  /// symlink's target joined with the remaining components.
-  MidPathSymlink(PathBuf),
+  /// A symlink was found before the final component.
+  MidPathSymlink {
+    target_path: PathBuf,
+    resolved_path: PathBuf,
+  },
 }
 
 /// Same as Linux's limit.
@@ -284,7 +286,7 @@ impl InMemorySysInner {
         LookupUntilSymlinkEntry::Done(entry) => return Ok(entry),
         // only the final component isn't followed, so follow
         // this symlink found in the middle of the path
-        LookupUntilSymlinkEntry::MidPathSymlink(resolved_path) => {
+        LookupUntilSymlinkEntry::MidPathSymlink { resolved_path, .. } => {
           followed_count += 1;
           if followed_count > MAX_MID_PATH_SYMLINKS {
             return Err(Error::new(
@@ -375,9 +377,11 @@ impl InMemorySysInner {
               },
             ));
           } else {
-            return Ok(LookupUntilSymlinkEntry::MidPathSymlink(
-              target_path.join(comps.collect::<PathBuf>()),
-            ));
+            let resolved_path = target_path.join(comps.collect::<PathBuf>());
+            return Ok(LookupUntilSymlinkEntry::MidPathSymlink {
+              target_path,
+              resolved_path,
+            });
           }
         }
       }
@@ -513,10 +517,9 @@ impl InMemorySys {
   }
 
   pub fn fs_insert(&self, path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
-    let path = path.as_ref();
-    let abs_path = self.0.read().to_absolute_path(path);
+    let abs_path = self.0.read().to_absolute_path(path.as_ref());
     self.fs_create_dir_all(abs_path.parent().unwrap()).unwrap();
-    self.fs_write(path, data).unwrap();
+    self.fs_write(&abs_path, data).unwrap();
   }
 
   /// Helper method for inserting json into the in-memory file system.
@@ -526,11 +529,10 @@ impl InMemorySys {
     path: impl AsRef<Path>,
     json: serde_json::Value,
   ) {
-    let path = path.as_ref();
-    let abs_path = self.0.read().to_absolute_path(path);
+    let abs_path = self.0.read().to_absolute_path(path.as_ref());
     self.fs_create_dir_all(abs_path.parent().unwrap()).unwrap();
     self
-      .fs_write(path, serde_json::to_string(&json).unwrap())
+      .fs_write(&abs_path, serde_json::to_string(&json).unwrap())
       .unwrap();
   }
 }
@@ -713,18 +715,52 @@ impl BaseFsCreateDir for InMemorySys {
     }
     let mode = options.mode.unwrap_or(0o755);
     if options.recursive {
-      match inner.lookup_entry_detail_no_follow(&abs)? {
-        LookupNoFollowEntry::Found(_, DirectoryEntry::Directory(_)) => {
-          return Ok(());
-        }
-        LookupNoFollowEntry::Found(_, _) => {
-          return Err(Error::new(
-            ErrorKind::AlreadyExists,
-            "Path already exists and is not a directory",
-          ));
-        }
-        LookupNoFollowEntry::Symlink { target_path, .. } => {
-          match inner.lookup_entry_detail(&target_path)? {
+      let mut current = Cow::Borrowed(abs.as_path());
+      let mut followed_count = 0;
+      loop {
+        match inner.lookup_entry_detail_until_symlink(&current)? {
+          LookupUntilSymlinkEntry::MidPathSymlink {
+            target_path,
+            resolved_path,
+          } => {
+            followed_count += 1;
+            if followed_count > MAX_MID_PATH_SYMLINKS {
+              return Err(Error::new(
+                ErrorKind::Other,
+                format!(
+                  "Symlink loop detected resolving '{}'",
+                  current.display()
+                ),
+              ));
+            }
+            // do not materialize missing directories through a dangling symlink
+            match inner.lookup_entry_detail(&target_path)? {
+              LookupEntry::Found(_, DirectoryEntry::Directory(_)) => {}
+              _ => {
+                return Err(Error::new(
+                  ErrorKind::AlreadyExists,
+                  "Path already exists and is not a directory",
+                ));
+              }
+            }
+            current = Cow::Owned(resolved_path);
+          }
+          LookupUntilSymlinkEntry::Done(LookupNoFollowEntry::Found(
+            _,
+            DirectoryEntry::Directory(_),
+          )) => {
+            return Ok(());
+          }
+          LookupUntilSymlinkEntry::Done(LookupNoFollowEntry::Found(_, _)) => {
+            return Err(Error::new(
+              ErrorKind::AlreadyExists,
+              "Path already exists and is not a directory",
+            ));
+          }
+          LookupUntilSymlinkEntry::Done(LookupNoFollowEntry::Symlink {
+            target_path,
+            ..
+          }) => match inner.lookup_entry_detail(&target_path)? {
             LookupEntry::Found(_, DirectoryEntry::Directory(_)) => {
               return Ok(());
             }
@@ -734,11 +770,13 @@ impl BaseFsCreateDir for InMemorySys {
                 "Path already exists and is not a directory",
               ));
             }
+          },
+          LookupUntilSymlinkEntry::Done(LookupNoFollowEntry::NotFound(
+            resolved_path,
+          )) => {
+            inner.find_directory_mut(&resolved_path, Some(mode))?;
+            return Ok(());
           }
-        }
-        LookupNoFollowEntry::NotFound(resolved_path) => {
-          inner.find_directory_mut(&resolved_path, Some(mode))?;
-          return Ok(());
         }
       }
     }
@@ -2199,6 +2237,7 @@ mod tests {
     // There's no guarantee on exact values without a seed, but it should succeed
     assert_ne!(buf1, [0u8; 8]);
     assert_ne!(buf2, [0u8; 8]);
+    assert_ne!(buf1, buf2);
   }
 
   #[test]
@@ -2541,6 +2580,13 @@ mod tests {
     assert!(sys.env_temp_dir().is_err());
     sys.fs_create_dir_all("/test").unwrap();
     assert_eq!(sys.env_temp_dir().unwrap(), PathBuf::from("/tmp"));
+
+    #[cfg(windows)]
+    {
+      let sys = InMemorySys::default();
+      sys.fs_create_dir_all(r"C:\test").unwrap();
+      assert_eq!(sys.env_temp_dir().unwrap(), PathBuf::from(r"C:\tmp"));
+    }
   }
 
   #[test]
@@ -2881,7 +2927,22 @@ mod tests {
       ErrorKind::NotFound
     );
     assert_eq!(
+      sys
+        .fs_create_dir("", &CreateDirOptions::default())
+        .unwrap_err()
+        .kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
       sys.fs_create_dir_all("").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_hard_link("", "/work/link.txt").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    assert_eq!(
+      sys.fs_hard_link("/work/keep.txt", "").unwrap_err().kind(),
       ErrorKind::NotFound
     );
     assert_eq!(
@@ -2928,12 +2989,40 @@ mod tests {
         Some(PathBuf::from(r"C:\Users\test\AppData\Local\Programs"))
       );
     } else {
+      sys.env_set_var("LOCALAPPDATA", "/should/be/ignored");
       assert_eq!(sys.env_programs_dir(), None);
     }
   }
 
   #[test]
   fn test_create_dir_options_recursive_and_mode() {
+    // fresh default InMemorySys lazily materializes root for direct children
+    // without creating missing intermediate parents
+    let fresh = InMemorySys::default();
+    assert_eq!(
+      fresh
+        .fs_create_dir("/missing/child", &CreateDirOptions::default())
+        .unwrap_err()
+        .kind(),
+      ErrorKind::NotFound
+    );
+    fresh
+      .fs_create_dir("/top", &CreateDirOptions::default())
+      .unwrap();
+    assert!(fresh.fs_is_dir("/top").unwrap());
+
+    let fresh_root = InMemorySys::default();
+    fresh_root
+      .fs_create_dir("/", &CreateDirOptions::default())
+      .unwrap();
+    assert_eq!(
+      fresh_root
+        .fs_create_dir("/", &CreateDirOptions::default())
+        .unwrap_err()
+        .kind(),
+      ErrorKind::AlreadyExists
+    );
+
     let sys = InMemorySys::new_with_cwd("/");
 
     // non-recursive fails when parent is missing
@@ -2975,10 +3064,22 @@ mod tests {
       sys.fs_create_dir("/dangling", &opts).unwrap_err().kind(),
       ErrorKind::AlreadyExists
     );
+    // recursive does not materialize a mid-path dangling symlink's target
+    assert_eq!(
+      sys
+        .fs_create_dir("/dangling/sub", &opts)
+        .unwrap_err()
+        .kind(),
+      ErrorKind::AlreadyExists
+    );
+    assert!(!sys.fs_exists("/missing").unwrap());
 
     // recursive succeeds when target is a symlink to an existing directory
     sys.fs_symlink_dir("/dir", "/dir_link").unwrap();
     sys.fs_create_dir("/dir_link", &opts).unwrap();
+    // recursive creates subdirectories through a valid directory symlink
+    sys.fs_create_dir("/dir_link/nested/leaf", &opts).unwrap();
+    assert!(sys.fs_is_dir("/dir/nested/leaf").unwrap());
     // non-recursive fails on symlink to existing directory
     assert_eq!(
       sys
@@ -3112,6 +3213,7 @@ mod tests {
     assert_eq!(link_meta.created().unwrap(), t_create);
     assert_eq!(link_meta.accessed().unwrap(), t_link_access);
     assert_eq!(link_meta.modified().unwrap(), t_link_mod);
+    assert_eq!(link_meta.changed().unwrap(), t_change);
     // target file was not affected by symlink file times
     assert_eq!(
       sys.fs_metadata("file.txt").unwrap().modified().unwrap(),
