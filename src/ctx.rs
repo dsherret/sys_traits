@@ -71,9 +71,7 @@ use crate::FsFileSetTimes;
 use crate::FsFileSyncAll;
 use crate::FsFileSyncData;
 use crate::FsFileTimes;
-use crate::FsMetadata;
 use crate::FsMetadataValue;
-use crate::FsRead;
 use crate::OpenOptions;
 
 use crate::boxed::BoxedFsDirEntry;
@@ -577,15 +575,24 @@ impl<T: BaseFsMetadata + ?Sized> SysWithPathsInErrors<'_, T> {
   }
 
   pub fn fs_is_file_no_err(&self, path: impl AsRef<Path>) -> bool {
-    self.0.fs_is_file_no_err(path)
+    self
+      .0
+      .base_fs_metadata(path.as_ref())
+      .is_ok_and(|m| m.file_type() == FileType::File)
   }
 
   pub fn fs_is_dir_no_err(&self, path: impl AsRef<Path>) -> bool {
-    self.0.fs_is_dir_no_err(path)
+    self
+      .0
+      .base_fs_metadata(path.as_ref())
+      .is_ok_and(|m| m.file_type() == FileType::Dir)
   }
 
   pub fn fs_is_symlink_no_err(&self, path: impl AsRef<Path>) -> bool {
-    self.0.fs_is_symlink_no_err(path)
+    self
+      .0
+      .base_fs_symlink_metadata(path.as_ref())
+      .is_ok_and(|m| m.file_type() == FileType::Symlink)
   }
 }
 
@@ -670,7 +677,8 @@ impl<T: BaseFsRead + ?Sized> SysWithPathsInErrors<'_, T> {
     let path = path.as_ref();
     self
       .0
-      .fs_read_to_string(path)
+      .base_fs_read(path)
+      .and_then(crate::bytes_to_string)
       .map_err(|e| err_with_path("read", path, e))
   }
 
@@ -681,7 +689,8 @@ impl<T: BaseFsRead + ?Sized> SysWithPathsInErrors<'_, T> {
     let path = path.as_ref();
     self
       .0
-      .fs_read_to_string_lossy(path)
+      .base_fs_read(path)
+      .map(crate::bytes_to_string_lossy)
       .map_err(|e| err_with_path("read", path, e))
   }
 }
@@ -893,6 +902,7 @@ impl<T: BaseFsWrite + ?Sized> SysWithPathsInErrors<'_, T> {
 mod tests {
   use super::*;
   use crate::impls::InMemorySys;
+  use crate::EnvCurrentDir;
   use crate::FsCreateDir;
   use crate::FsCreateDirAll;
   use crate::FsMetadata;
@@ -1377,19 +1387,37 @@ mod tests {
       .with_paths_in_errors()
       .fs_read("/nonexistent")
       .unwrap_err();
+    // io::Error::source() delegates to OperationError::source(), exposing the inner io::Error
+    let io_source = err
+      .source()
+      .expect("expected outer source")
+      .downcast_ref::<io::Error>()
+      .unwrap();
+    assert_eq!(io_source.kind(), io::ErrorKind::NotFound);
+
     let op_err = err
       .get_ref()
       .unwrap()
       .downcast_ref::<OperationError>()
       .unwrap();
-    let source = op_err.source().expect("expected source error");
-    let io_source = source.downcast_ref::<io::Error>().unwrap();
-    assert_eq!(io_source.kind(), io::ErrorKind::NotFound);
+    let op_source = op_err
+      .source()
+      .expect("expected inner source")
+      .downcast_ref::<io::Error>()
+      .unwrap();
+    assert_eq!(op_source.kind(), io::ErrorKind::NotFound);
   }
 
   #[test]
-  fn test_env_set_current_dir_error() {
+  fn test_env_set_current_dir() {
     let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_create_dir_all("/work").unwrap();
+    sys
+      .with_paths_in_errors()
+      .env_set_current_dir("/work")
+      .unwrap();
+    assert_eq!(sys.env_current_dir().unwrap(), PathBuf::from("/work"));
+
     let err = sys
       .with_paths_in_errors()
       .env_set_current_dir("/missing")
@@ -1414,11 +1442,24 @@ mod tests {
     sys.fs_write("/dir/file.txt", b"hello").unwrap();
 
     let read_sys: &dyn BaseFsRead = &sys;
-    assert_eq!(&*read_sys.fs_read("/dir/file.txt").unwrap(), b"hello");
+    assert_eq!(
+      &*read_sys
+        .with_paths_in_errors()
+        .fs_read("/dir/file.txt")
+        .unwrap(),
+      b"hello"
+    );
     assert_eq!(
       &*read_sys
         .with_paths_in_errors()
         .fs_read_to_string("/dir/file.txt")
+        .unwrap(),
+      "hello"
+    );
+    assert_eq!(
+      &*read_sys
+        .with_paths_in_errors()
+        .fs_read_to_string_lossy("/dir/file.txt")
         .unwrap(),
       "hello"
     );
@@ -1434,6 +1475,21 @@ mod tests {
       .fs_metadata_boxed("/dir/file.txt")
       .unwrap();
     assert_eq!(meta.len(), 5);
+    let err = meta_sys
+      .with_paths_in_errors()
+      .fs_metadata_boxed("/missing")
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "stat");
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath("/missing".to_string())
+    );
+
     let err = meta_sys
       .with_paths_in_errors()
       .fs_symlink_metadata_boxed("/missing")
@@ -1453,6 +1509,21 @@ mod tests {
       .collect::<Result<_, _>>()
       .unwrap();
     assert_eq!(entries.len(), 1);
+    let err = read_dir_sys
+      .with_paths_in_errors()
+      .fs_read_dir_boxed("/missing")
+      .err()
+      .unwrap();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "read directory");
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath("/missing".to_string())
+    );
   }
 
   #[test]

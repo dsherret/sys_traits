@@ -47,7 +47,7 @@ pub trait EnvSetCurrentDir: BaseEnvSetCurrentDir {
   }
 }
 
-impl<T: BaseEnvSetCurrentDir + ?Sized> EnvSetCurrentDir for T {}
+impl<T: BaseEnvSetCurrentDir> EnvSetCurrentDir for T {}
 
 // == EnvVar ==
 
@@ -84,7 +84,7 @@ pub trait EnvVar: BaseEnvVar {
   }
 }
 
-impl<T: BaseEnvVar + ?Sized> EnvVar for T {}
+impl<T: BaseEnvVar> EnvVar for T {}
 
 // == EnvVars ==
 
@@ -127,7 +127,7 @@ pub trait EnvRemoveVar: BaseEnvRemoveVar {
   }
 }
 
-impl<T: BaseEnvRemoveVar + ?Sized> EnvRemoveVar for T {}
+impl<T: BaseEnvRemoveVar> EnvRemoveVar for T {}
 
 // == EnvSetVar ==
 
@@ -142,7 +142,7 @@ pub trait EnvSetVar: BaseEnvSetVar {
   }
 }
 
-impl<T: BaseEnvSetVar + ?Sized> EnvSetVar for T {}
+impl<T: BaseEnvSetVar> EnvSetVar for T {}
 
 // == EnvUmask ==
 
@@ -344,7 +344,7 @@ pub trait FsCanonicalize: BaseFsCanonicalize {
   }
 }
 
-impl<T: BaseFsCanonicalize + ?Sized> FsCanonicalize for T {}
+impl<T: BaseFsCanonicalize> FsCanonicalize for T {}
 
 // == FsChown ==
 
@@ -370,7 +370,7 @@ pub trait FsChown: BaseFsChown {
   }
 }
 
-impl<T: BaseFsChown + ?Sized> FsChown for T {}
+impl<T: BaseFsChown> FsChown for T {}
 
 // == FsSymlinkChown ==
 
@@ -396,7 +396,7 @@ pub trait FsSymlinkChown: BaseFsSymlinkChown {
   }
 }
 
-impl<T: BaseFsSymlinkChown + ?Sized> FsSymlinkChown for T {}
+impl<T: BaseFsSymlinkChown> FsSymlinkChown for T {}
 
 // == FsCloneFile ==
 
@@ -416,7 +416,7 @@ pub trait FsCloneFile: BaseFsCloneFile {
   }
 }
 
-impl<T: BaseFsCloneFile + ?Sized> FsCloneFile for T {}
+impl<T: BaseFsCloneFile> FsCloneFile for T {}
 
 // == FsCopy ==
 
@@ -436,7 +436,7 @@ pub trait FsCopy: BaseFsCopy {
   }
 }
 
-impl<T: BaseFsCopy + ?Sized> FsCopy for T {}
+impl<T: BaseFsCopy> FsCopy for T {}
 
 // == FsCreateDir ==
 
@@ -494,7 +494,7 @@ pub trait FsCreateDir: BaseFsCreateDir {
   }
 }
 
-impl<T: BaseFsCreateDir + ?Sized> FsCreateDir for T {}
+impl<T: BaseFsCreateDir> FsCreateDir for T {}
 
 // == FsCreateDirAll ==
 
@@ -510,7 +510,7 @@ pub trait FsCreateDirAll: BaseFsCreateDir {
   }
 }
 
-impl<T: BaseFsCreateDir + ?Sized> FsCreateDirAll for T {}
+impl<T: BaseFsCreateDir> FsCreateDirAll for T {}
 
 // == FsHardLink ==
 
@@ -529,7 +529,7 @@ pub trait FsHardLink: BaseFsHardLink {
   }
 }
 
-impl<T: BaseFsHardLink + ?Sized> FsHardLink for T {}
+impl<T: BaseFsHardLink> FsHardLink for T {}
 
 // == FsCreateJunction ==
 
@@ -553,7 +553,7 @@ pub trait FsCreateJunction: BaseFsCreateJunction {
   }
 }
 
-impl<T: BaseFsCreateJunction + ?Sized> FsCreateJunction for T {}
+impl<T: BaseFsCreateJunction> FsCreateJunction for T {}
 
 // == FsMetadata ==
 
@@ -704,7 +704,7 @@ pub trait FsMetadata: BaseFsMetadata {
   }
 }
 
-impl<T: BaseFsMetadata + ?Sized> FsMetadata for T {}
+impl<T: BaseFsMetadata> FsMetadata for T {}
 
 // == FsOpen ==
 
@@ -761,7 +761,7 @@ pub trait FsOpen: BaseFsOpen {
   }
 }
 
-impl<T: BaseFsOpen + ?Sized> FsOpen for T {}
+impl<T: BaseFsOpen> FsOpen for T {}
 
 // == FsRead ==
 
@@ -780,43 +780,18 @@ pub trait FsRead: BaseFsRead {
     &self,
     path: impl AsRef<Path>,
   ) -> io::Result<Cow<'static, str>> {
-    let bytes = self.fs_read(path)?;
-    match bytes {
-      Cow::Borrowed(bytes) => str::from_utf8(bytes)
-        .map(Cow::Borrowed)
-        .map_err(|e| e.to_string()),
-      Cow::Owned(bytes) => String::from_utf8(bytes)
-        .map(Cow::Owned)
-        .map_err(|e| e.to_string()),
-    }
-    .map_err(|error_text| Error::new(ErrorKind::InvalidData, error_text))
+    bytes_to_string(self.fs_read(path)?)
   }
 
   fn fs_read_to_string_lossy(
     &self,
     path: impl AsRef<Path>,
   ) -> io::Result<Cow<'static, str>> {
-    // Like String::from_utf8_lossy but operates on owned values
-    #[inline(always)]
-    fn string_from_utf8_lossy(buf: Vec<u8>) -> String {
-      match String::from_utf8_lossy(&buf) {
-        // buf contained non-utf8 chars than have been patched
-        Cow::Owned(s) => s,
-        // SAFETY: if Borrowed then the buf only contains utf8 chars,
-        // we do this instead of .into_owned() to avoid copying the input buf
-        Cow::Borrowed(_) => unsafe { String::from_utf8_unchecked(buf) },
-      }
-    }
-
-    let bytes = self.fs_read(path)?;
-    match bytes {
-      Cow::Borrowed(bytes) => Ok(String::from_utf8_lossy(bytes)),
-      Cow::Owned(bytes) => Ok(Cow::Owned(string_from_utf8_lossy(bytes))),
-    }
+    Ok(bytes_to_string_lossy(self.fs_read(path)?))
   }
 }
 
-impl<T: BaseFsRead + ?Sized> FsRead for T {}
+impl<T: BaseFsRead> FsRead for T {}
 
 // == FsReadDir ==
 
@@ -849,7 +824,7 @@ pub trait FsReadDir: BaseFsReadDir {
   }
 }
 
-impl<T: BaseFsReadDir + ?Sized> FsReadDir for T {}
+impl<T: BaseFsReadDir> FsReadDir for T {}
 
 // == FsReadLink ==
 
@@ -865,7 +840,7 @@ pub trait FsReadLink: BaseFsReadLink {
   }
 }
 
-impl<T: BaseFsReadLink + ?Sized> FsReadLink for T {}
+impl<T: BaseFsReadLink> FsReadLink for T {}
 
 // == FsRemoveDir ==
 
@@ -881,7 +856,7 @@ pub trait FsRemoveDir: BaseFsRemoveDir {
   }
 }
 
-impl<T: BaseFsRemoveDir + ?Sized> FsRemoveDir for T {}
+impl<T: BaseFsRemoveDir> FsRemoveDir for T {}
 
 // == FsRemoveDirAll ==
 
@@ -897,7 +872,7 @@ pub trait FsRemoveDirAll: BaseFsRemoveDirAll {
   }
 }
 
-impl<T: BaseFsRemoveDirAll + ?Sized> FsRemoveDirAll for T {}
+impl<T: BaseFsRemoveDirAll> FsRemoveDirAll for T {}
 
 // == FsRemoveFile ==
 
@@ -913,7 +888,7 @@ pub trait FsRemoveFile: BaseFsRemoveFile {
   }
 }
 
-impl<T: BaseFsRemoveFile + ?Sized> FsRemoveFile for T {}
+impl<T: BaseFsRemoveFile> FsRemoveFile for T {}
 
 // == FsRename ==
 
@@ -933,7 +908,7 @@ pub trait FsRename: BaseFsRename {
   }
 }
 
-impl<T: BaseFsRename + ?Sized> FsRename for T {}
+impl<T: BaseFsRename> FsRename for T {}
 
 // == FsSetFileTimes ==
 
@@ -959,7 +934,7 @@ pub trait FsSetFileTimes: BaseFsSetFileTimes {
   }
 }
 
-impl<T: BaseFsSetFileTimes + ?Sized> FsSetFileTimes for T {}
+impl<T: BaseFsSetFileTimes> FsSetFileTimes for T {}
 
 // == FsSetSymlinkFileTimes ==
 
@@ -985,7 +960,7 @@ pub trait FsSetSymlinkFileTimes: BaseFsSetSymlinkFileTimes {
   }
 }
 
-impl<T: BaseFsSetSymlinkFileTimes + ?Sized> FsSetSymlinkFileTimes for T {}
+impl<T: BaseFsSetSymlinkFileTimes> FsSetSymlinkFileTimes for T {}
 
 // == FsSetPermissions ==
 
@@ -1004,7 +979,7 @@ pub trait FsSetPermissions: BaseFsSetPermissions {
   }
 }
 
-impl<T: BaseFsSetPermissions + ?Sized> FsSetPermissions for T {}
+impl<T: BaseFsSetPermissions> FsSetPermissions for T {}
 
 // == FsSymlinkDir ==
 
@@ -1025,7 +1000,7 @@ pub trait FsSymlinkDir: BaseFsSymlinkDir {
   }
 }
 
-impl<T: BaseFsSymlinkDir + ?Sized> FsSymlinkDir for T {}
+impl<T: BaseFsSymlinkDir> FsSymlinkDir for T {}
 
 // == FsSymlinkFile ==
 
@@ -1049,7 +1024,7 @@ pub trait FsSymlinkFile: BaseFsSymlinkFile {
   }
 }
 
-impl<T: BaseFsSymlinkFile + ?Sized> FsSymlinkFile for T {}
+impl<T: BaseFsSymlinkFile> FsSymlinkFile for T {}
 
 // == FsWrite ==
 
@@ -1069,7 +1044,7 @@ pub trait FsWrite: BaseFsWrite {
   }
 }
 
-impl<T: BaseFsWrite + ?Sized> FsWrite for T {}
+impl<T: BaseFsWrite> FsWrite for T {}
 
 // #### FILE SYSTEM FILE ####
 
@@ -1187,8 +1162,45 @@ pub trait ThreadSleep {
   fn thread_sleep(&self, duration: std::time::Duration);
 }
 
+pub(crate) fn bytes_to_string(
+  bytes: Cow<'static, [u8]>,
+) -> io::Result<Cow<'static, str>> {
+  match bytes {
+    Cow::Borrowed(bytes) => str::from_utf8(bytes)
+      .map(Cow::Borrowed)
+      .map_err(|e| e.to_string()),
+    Cow::Owned(bytes) => String::from_utf8(bytes)
+      .map(Cow::Owned)
+      .map_err(|e| e.to_string()),
+  }
+  .map_err(|error_text| Error::new(ErrorKind::InvalidData, error_text))
+}
+
+pub(crate) fn bytes_to_string_lossy(
+  bytes: Cow<'static, [u8]>,
+) -> Cow<'static, str> {
+  // Like String::from_utf8_lossy but operates on owned values
+  #[inline(always)]
+  fn string_from_utf8_lossy(buf: Vec<u8>) -> String {
+    match String::from_utf8_lossy(&buf) {
+      // buf contained non-utf8 chars than have been patched
+      Cow::Owned(s) => s,
+      // SAFETY: if Borrowed then the buf only contains utf8 chars,
+      // we do this instead of .into_owned() to avoid copying the input buf
+      Cow::Borrowed(_) => unsafe { String::from_utf8_unchecked(buf) },
+    }
+  }
+
+  match bytes {
+    Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
+    Cow::Owned(bytes) => Cow::Owned(string_from_utf8_lossy(bytes)),
+  }
+}
+
 #[cfg(test)]
 mod tests {
+  use std::collections::HashSet;
+
   use super::*;
 
   #[test]
@@ -1200,11 +1212,43 @@ mod tests {
     let mode = FsFileLockMode::Exclusive;
     let copied = mode;
     assert_eq!(format!("{copied:?}"), "Exclusive");
+    let mut modes = HashSet::new();
+    modes.insert(FsFileLockMode::Shared);
+    modes.insert(FsFileLockMode::Exclusive);
+    assert_eq!(modes.len(), 2);
 
     let mut times = FsFileTimes::new();
     times.accessed(SystemTime::UNIX_EPOCH);
     times.modified(SystemTime::UNIX_EPOCH);
     let copied_times = times;
     assert_eq!(times, copied_times);
+
+    let vars = EnvVarsStrings(
+      vec![(OsString::from("K"), OsString::from("V"))].into_iter(),
+    );
+    let cloned = vars.clone();
+    assert!(!format!("{vars:?}").is_empty());
+    assert_eq!(cloned.collect::<Vec<_>>(), vec![("K".into(), "V".into())]);
+  }
+
+  #[test]
+  fn test_env_var_path_filters_empty_values() {
+    struct FakeEnv;
+    impl BaseEnvVar for FakeEnv {
+      fn base_env_var_os(&self, key: &OsStr) -> Option<OsString> {
+        match key.to_str()? {
+          "EMPTY" => Some(OsString::new()),
+          "SET" => Some(OsString::from("/some/path")),
+          _ => None,
+        }
+      }
+    }
+
+    assert_eq!(FakeEnv.env_var_path("EMPTY"), None);
+    assert_eq!(FakeEnv.env_var_path("MISSING"), None);
+    assert_eq!(
+      FakeEnv.env_var_path("SET"),
+      Some(PathBuf::from("/some/path"))
+    );
   }
 }
