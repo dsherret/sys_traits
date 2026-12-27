@@ -164,6 +164,14 @@ impl EnvProgramsDir for RealSys {
   }
 }
 
+#[cfg(not(target_os = "windows"))]
+impl EnvProgramsDir for RealSys {
+  #[inline]
+  fn env_programs_dir(&self) -> Option<PathBuf> {
+    None
+  }
+}
+
 /// Uses the provided env for environment variables, but falls
 /// back to real sys calls.
 #[cfg(any(
@@ -181,26 +189,38 @@ pub fn real_home_dir_with_env(env: &impl EnvVar) -> Option<PathBuf> {
   {
     // This piece of code was taken from the deprecated home_dir() function in Rust's standard library
     unsafe fn fallback() -> Option<std::ffi::OsString> {
-      let amt = match libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) {
-        n if n < 0 => 512_usize,
-        n => n as usize,
+      const MAX_BUF_SIZE: usize = 1024 * 1024;
+      let mut amt = match libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) {
+        n if n <= 0 => 1024_usize,
+        n => (n as usize).min(MAX_BUF_SIZE),
       };
-      let mut buf = Vec::with_capacity(amt);
-      let mut passwd: libc::passwd = std::mem::zeroed();
-      let mut result = std::ptr::null_mut();
-      match libc::getpwuid_r(
-        libc::getuid(),
-        &mut passwd,
-        buf.as_mut_ptr(),
-        buf.capacity(),
-        &mut result,
-      ) {
-        0 if !result.is_null() => {
-          let ptr = passwd.pw_dir as *const _;
-          let bytes = std::ffi::CStr::from_ptr(ptr).to_bytes().to_vec();
-          Some(std::os::unix::ffi::OsStringExt::from_vec(bytes))
+      loop {
+        let mut buf = vec![0 as libc::c_char; amt];
+        let mut passwd: libc::passwd = std::mem::zeroed();
+        let mut result = std::ptr::null_mut();
+        let status = libc::getpwuid_r(
+          libc::getuid(),
+          &mut passwd,
+          buf.as_mut_ptr(),
+          buf.len(),
+          &mut result,
+        );
+        if status == 0 {
+          if result.is_null() || passwd.pw_dir.is_null() {
+            return None;
+          }
+          let bytes =
+            std::ffi::CStr::from_ptr(passwd.pw_dir).to_bytes().to_vec();
+          if bytes.is_empty() {
+            return None;
+          }
+          return Some(std::os::unix::ffi::OsStringExt::from_vec(bytes));
         }
-        _ => None,
+        if status == libc::ERANGE && amt < MAX_BUF_SIZE {
+          amt = amt.saturating_mul(2).min(MAX_BUF_SIZE);
+          continue;
+        }
+        return None;
       }
     }
 
@@ -440,10 +460,7 @@ impl FsMetadataValue for RealFsMetadata {
     #[cfg(unix)]
     {
       use std::os::unix::fs::MetadataExt;
-      let changed = self.0.ctime();
-      Ok(
-        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(changed as u64),
-      )
+      unix_timestamp_to_system_time(self.0.ctime(), self.0.ctime_nsec())
     }
     #[cfg(not(unix))]
     {
@@ -1110,6 +1127,35 @@ impl crate::ThreadSleep for RealSys {
   }
 }
 
+#[cfg(unix)]
+fn unix_timestamp_to_system_time(secs: i64, nsecs: i64) -> Result<SystemTime> {
+  // POSIX timespec adds tv_nsec (0..1_000_000_000) forward even when tv_sec < 0
+  let total_nanos = (secs as i128) * 1_000_000_000 + (nsecs as i128);
+  let time = if total_nanos >= 0 {
+    let nanos = total_nanos as u128;
+    let secs = u64::try_from(nanos / 1_000_000_000).ok();
+    let subsec_nanos = (nanos % 1_000_000_000) as u32;
+    secs.and_then(|secs| {
+      SystemTime::UNIX_EPOCH
+        .checked_add(std::time::Duration::new(secs, subsec_nanos))
+    })
+  } else {
+    let nanos = total_nanos.unsigned_abs();
+    let secs = u64::try_from(nanos / 1_000_000_000).ok();
+    let subsec_nanos = (nanos % 1_000_000_000) as u32;
+    secs.and_then(|secs| {
+      SystemTime::UNIX_EPOCH
+        .checked_sub(std::time::Duration::new(secs, subsec_nanos))
+    })
+  };
+  time.ok_or_else(|| {
+    Error::new(
+      ErrorKind::InvalidData,
+      "timestamp out of range for SystemTime",
+    )
+  })
+}
+
 #[cfg(all(windows, feature = "winapi"))]
 fn known_folder(folder_id: *const windows_sys::core::GUID) -> Option<PathBuf> {
   use std::ffi::c_void;
@@ -1119,18 +1165,29 @@ fn known_folder(folder_id: *const windows_sys::core::GUID) -> Option<PathBuf> {
   use windows_sys::Win32::System::Com::CoTaskMemFree;
   use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
 
+  // SHGetKnownFolderPath requires freeing path_ptr even when the call fails
+  struct CoTaskMemGuard(*mut u16);
+  impl Drop for CoTaskMemGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        // SAFETY: pointer was allocated by SHGetKnownFolderPath
+        unsafe { CoTaskMemFree(self.0 as *mut c_void) };
+      }
+    }
+  }
+
   // SAFETY: winapi calls
   unsafe {
     let mut path_ptr = std::ptr::null_mut();
     let result =
       SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut path_ptr);
-    if result != S_OK {
+    let _guard = CoTaskMemGuard(path_ptr);
+    if result != S_OK || path_ptr.is_null() {
       return None;
     }
     let len = lstrlenW(path_ptr) as usize;
     let path = std::slice::from_raw_parts(path_ptr, len);
     let ostr: OsString = OsStringExt::from_wide(path);
-    CoTaskMemFree(path_ptr as *mut c_void);
     Some(PathBuf::from(ostr))
   }
 }
@@ -1246,5 +1303,68 @@ mod test {
   fn test_fs_canonicalize_empty() {
     let result = RealSys.fs_canonicalize("");
     assert_eq!(result.unwrap_err().kind(), ErrorKind::NotFound);
+  }
+
+  #[cfg(not(target_os = "windows"))]
+  #[test]
+  fn test_env_programs_dir_non_windows() {
+    assert_eq!(RealSys.env_programs_dir(), None);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn test_unix_timestamp_to_system_time() {
+    use std::time::Duration;
+
+    assert_eq!(
+      unix_timestamp_to_system_time(0, 0).unwrap(),
+      SystemTime::UNIX_EPOCH
+    );
+    assert_eq!(
+      unix_timestamp_to_system_time(1_700_000_000, 123_456_789).unwrap(),
+      SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789)
+    );
+    assert_eq!(
+      unix_timestamp_to_system_time(-10, 0).unwrap(),
+      SystemTime::UNIX_EPOCH - Duration::from_secs(10)
+    );
+    assert_eq!(
+      unix_timestamp_to_system_time(-1, 250_000_000).unwrap(),
+      SystemTime::UNIX_EPOCH - Duration::from_millis(750)
+    );
+    // extreme values should not panic
+    let _ = unix_timestamp_to_system_time(i64::MIN, 0);
+    let _ = unix_timestamp_to_system_time(i64::MAX, 999_999_999);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn test_changed_preserves_subsec_nanos() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file_path = temp_dir.path().join("file.txt");
+    RealSys.fs_write(&file_path, "data").unwrap();
+    let std_meta = fs::metadata(&file_path).unwrap();
+    let expected =
+      unix_timestamp_to_system_time(std_meta.ctime(), std_meta.ctime_nsec())
+        .unwrap();
+    let real_meta = RealSys.fs_metadata(&file_path).unwrap();
+    assert_eq!(real_meta.changed().unwrap(), expected);
+  }
+
+  #[cfg(all(unix, feature = "libc"))]
+  #[test]
+  fn test_real_home_dir_with_env_fallback() {
+    struct EmptyEnv;
+    impl BaseEnvVar for EmptyEnv {
+      fn base_env_var_os(&self, _key: &OsStr) -> Option<OsString> {
+        None
+      }
+    }
+
+    let home = real_home_dir_with_env(&EmptyEnv);
+    assert!(home.is_some());
+    assert!(!home.unwrap().as_os_str().is_empty());
   }
 }
