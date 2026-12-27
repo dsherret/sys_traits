@@ -901,12 +901,6 @@ impl BaseFsOpen for InMemorySys {
     {
       Ok(pos) => match &mut parent.entries[pos] {
         DirectoryEntry::File(f) => {
-          if options.create_new {
-            return Err(Error::new(
-              ErrorKind::AlreadyExists,
-              "File already exists (create_new=true)",
-            ));
-          }
           if options.truncate {
             let mut fi = f.inner.write();
             fi.data.clear();
@@ -915,24 +909,11 @@ impl BaseFsOpen for InMemorySys {
           Ok(InMemoryFile {
             sys: self.clone(),
             inner: f.inner.clone(),
-            pos: if options.append {
-              f.inner.read().data.len()
-            } else {
-              0
-            },
+            pos: 0,
             append: options.append,
           })
         }
-        _ => {
-          if options.create_new {
-            Err(Error::new(
-              ErrorKind::AlreadyExists,
-              "File already exists (create_new=true)",
-            ))
-          } else {
-            Err(Error::new(ErrorKind::Other, "Path is not a file"))
-          }
-        }
+        _ => Err(Error::new(ErrorKind::Other, "Path is not a file")),
       },
       Err(insert_pos) => {
         if !options.create && !options.create_new {
@@ -1535,11 +1516,17 @@ impl FsFileIsTerminal for InMemoryFile {
 
 impl FsFileSetLen for InMemoryFile {
   fn fs_file_set_len(&mut self, size: u64) -> std::io::Result<()> {
-    let size = usize::try_from(size).map_err(|_| {
-      Error::new(ErrorKind::InvalidInput, "File size exceeds usize::MAX")
+    let size = isize::try_from(size).map(|s| s as usize).map_err(|_| {
+      Error::new(ErrorKind::InvalidInput, "File size exceeds isize::MAX")
     })?;
     let time = self.sys.sys_time_now();
     let mut inner = self.inner.write();
+    if size > inner.data.len() {
+      let additional = size - inner.data.len();
+      inner.data.try_reserve_exact(additional).map_err(|_| {
+        Error::new(ErrorKind::OutOfMemory, "Failed to allocate file buffer")
+      })?;
+    }
     inner.data.resize(size, 0);
     inner.modified = time;
     Ok(())
@@ -1612,8 +1599,8 @@ impl std::io::Seek for InMemoryFile {
         "Seeking before start of file",
       ));
     }
-    self.pos = usize::try_from(new_pos).map_err(|_| {
-      Error::new(ErrorKind::InvalidInput, "Seek position exceeds usize::MAX")
+    self.pos = isize::try_from(new_pos).map(|p| p as usize).map_err(|_| {
+      Error::new(ErrorKind::InvalidInput, "Seek position exceeds isize::MAX")
     })?;
     Ok(self.pos as u64)
   }
@@ -1622,23 +1609,29 @@ impl std::io::Seek for InMemoryFile {
 impl std::io::Write for InMemoryFile {
   fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
     if buf.is_empty() {
-      if self.append {
-        self.pos = self.inner.read().data.len();
-      }
       return Ok(0);
     }
     let time = self.sys.sys_time_now();
     let mut inner = self.inner.write();
-    if self.append {
-      self.pos = inner.data.len();
-    }
-    let end = self.pos.checked_add(buf.len()).ok_or_else(|| {
-      Error::new(ErrorKind::InvalidInput, "Write position overflow")
-    })?;
+    let write_pos = if self.append {
+      inner.data.len()
+    } else {
+      self.pos
+    };
+    let end = write_pos
+      .checked_add(buf.len())
+      .filter(|&end| end <= isize::MAX as usize)
+      .ok_or_else(|| {
+        Error::new(ErrorKind::InvalidInput, "Write position overflow")
+      })?;
     if end > inner.data.len() {
+      let additional = end - inner.data.len();
+      inner.data.try_reserve(additional).map_err(|_| {
+        Error::new(ErrorKind::OutOfMemory, "Failed to allocate file buffer")
+      })?;
       inner.data.resize(end, 0);
     }
-    inner.data[self.pos..end].copy_from_slice(buf);
+    inner.data[write_pos..end].copy_from_slice(buf);
     inner.modified = time;
     self.pos = end;
     Ok(buf.len())
@@ -2504,16 +2497,26 @@ mod tests {
 
   #[test]
   fn test_append_writes_at_eof_after_seek_and_concurrent_writes() {
+    use std::io::Read;
+
     let sys = InMemorySys::new_with_cwd("/");
     sys.fs_write("/log.txt", b"a").unwrap();
 
-    let mut handle1 =
-      sys.fs_open("/log.txt", &OpenOptions::new_append()).unwrap();
+    let mut read_append_opts = OpenOptions::new_append();
+    read_append_opts.read = true;
+    let mut handle1 = sys.fs_open("/log.txt", &read_append_opts).unwrap();
     let mut handle2 =
       sys.fs_open("/log.txt", &OpenOptions::new_append()).unwrap();
 
+    // read+append handle starts at position 0 so reads see existing data
+    let mut initial = String::new();
+    handle1.read_to_string(&mut initial).unwrap();
+    assert_eq!(initial, "a");
+
     handle2.write_all(b"b").unwrap();
     handle1.seek(std::io::SeekFrom::Start(0)).unwrap();
+    assert_eq!(handle1.write(b"").unwrap(), 0);
+    assert_eq!(handle1.pos, 0);
     handle1.write_all(b"c").unwrap();
 
     assert_eq!(&*sys.fs_read_to_string("/log.txt").unwrap(), "abc");
@@ -2539,7 +2542,39 @@ mod tests {
         .kind(),
       ErrorKind::InvalidInput
     );
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::Start(u64::MAX))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::End(i64::MAX))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
     assert_eq!(file.pos, 0);
+
+    // seeking to isize::MAX then writing fails without panicking or moving pos
+    let max_pos = isize::MAX as u64;
+    assert_eq!(
+      file.seek(std::io::SeekFrom::Start(max_pos)).unwrap(),
+      max_pos
+    );
+    assert_eq!(
+      file.write(b"a").unwrap_err().kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(file.pos, isize::MAX as usize);
+
+    // set_len beyond isize::MAX fails without panicking
+    assert_eq!(
+      file.fs_file_set_len(u64::MAX).unwrap_err().kind(),
+      ErrorKind::InvalidInput
+    );
   }
 
   #[test]
