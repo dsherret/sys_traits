@@ -1251,4 +1251,49 @@ mod tests {
       Some(PathBuf::from("/some/path"))
     );
   }
+
+  #[test]
+  fn test_auto_impl_macro() {
+    #[crate::auto_impl]
+    trait BasicSys: Clone + PartialEq {}
+
+    #[crate::auto_impl]
+    trait EmptySys {}
+
+    #[crate::auto_impl]
+    trait GenericSys<'a, T = u8, const N: usize = 2>: Clone
+    where
+      T: Send + 'a,
+      Self: PartialEq,
+    {
+    }
+
+    #[crate::auto_impl]
+    #[cfg(any())]
+    #[allow(dead_code)]
+    trait DisabledSys: Clone {}
+
+    #[crate::auto_impl]
+    #[deprecated(note = "test")]
+    trait DeprecatedSys: Clone {}
+
+    fn assert_basic<S: BasicSys>(_: &S) {}
+    fn assert_empty<S: EmptySys>(_: &S) {}
+    fn assert_generic<
+      'a,
+      T: Send + 'a,
+      const N: usize,
+      S: GenericSys<'a, T, N>,
+    >(
+      _: &'a S,
+    ) {
+    }
+    #[allow(deprecated)]
+    fn assert_deprecated<S: DeprecatedSys>(_: &S) {}
+
+    assert_basic(&42u32);
+    assert_empty(&42u32);
+    assert_generic::<u8, 2, _>(&42u32);
+    assert_deprecated(&42u32);
+  }
 }
