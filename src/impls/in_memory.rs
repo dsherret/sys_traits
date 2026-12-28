@@ -1648,12 +1648,12 @@ impl SystemRandom for InMemorySys {
         Ok(())
       }
       None => {
-        #[cfg(feature = "getrandom")]
+        #[cfg(all(feature = "getrandom", not(target_arch = "wasm32")))]
         {
           getrandom::getrandom(buf)
             .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))
         }
-        #[cfg(not(feature = "getrandom"))]
+        #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
         {
           random_with_seed(0, buf);
           Ok(())

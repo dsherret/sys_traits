@@ -362,7 +362,7 @@ impl BaseFsCreateJunction for RealSys {
         "Enable the 'winapi' feature in sys_traits for junction support.",
       ))
     }
-    #[cfg(unix)]
+    #[cfg(not(target_os = "windows"))]
     {
       _ = (original, junction);
       Err(Error::new(
@@ -776,9 +776,17 @@ impl BaseFsSymlinkDir for RealSys {
     {
       std::os::windows::fs::symlink_dir(original, link)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
       std::os::unix::fs::symlink(original, link)
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    {
+      _ = (original, link);
+      Err(Error::new(
+        ErrorKind::Unsupported,
+        "Creating symlinks is not supported on this platform",
+      ))
     }
   }
 }
@@ -793,9 +801,17 @@ impl BaseFsSymlinkFile for RealSys {
     {
       std::os::windows::fs::symlink_file(original, link)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
       std::os::unix::fs::symlink(original, link)
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    {
+      _ = (original, link);
+      Err(Error::new(
+        ErrorKind::Unsupported,
+        "Creating symlinks is not supported on this platform",
+      ))
     }
   }
 }
@@ -1123,7 +1139,10 @@ fn known_folder(folder_id: *const windows_sys::core::GUID) -> Option<PathBuf> {
 mod test {
   use super::*;
 
-  #[cfg(any(feature = "winapi", feature = "libc"))]
+  #[cfg(any(
+    all(target_os = "windows", feature = "winapi"),
+    all(unix, feature = "libc")
+  ))]
   #[test]
   fn test_known_folders() {
     assert!(RealSys.env_cache_dir().is_some());
@@ -1161,19 +1180,42 @@ mod test {
     assert!(RealSys.sys_time_now().elapsed().is_ok());
   }
 
-  #[cfg(any(feature = "winapi", feature = "libc"))]
   #[test]
   fn lock_file() {
     let sys = RealSys;
     let mut file = sys.fs_open("Cargo.toml", &OpenOptions::new_read()).unwrap();
-    file.fs_file_lock(FsFileLockMode::Shared).unwrap();
-    file.fs_file_unlock().unwrap();
-    file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
-    file.fs_file_unlock().unwrap();
-    file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
-    file.fs_file_unlock().unwrap();
-    file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
-    file.fs_file_unlock().unwrap();
+    if cfg!(any(
+      all(windows, feature = "winapi"),
+      all(unix, feature = "libc")
+    )) {
+      file.fs_file_lock(FsFileLockMode::Shared).unwrap();
+      file.fs_file_unlock().unwrap();
+      file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
+      file.fs_file_unlock().unwrap();
+      file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
+      file.fs_file_unlock().unwrap();
+      file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
+      file.fs_file_unlock().unwrap();
+    } else {
+      assert_eq!(
+        file
+          .fs_file_lock(FsFileLockMode::Shared)
+          .unwrap_err()
+          .kind(),
+        ErrorKind::Unsupported
+      );
+      assert_eq!(
+        file
+          .fs_file_try_lock(FsFileLockMode::Exclusive)
+          .unwrap_err()
+          .kind(),
+        ErrorKind::Unsupported
+      );
+      assert_eq!(
+        file.fs_file_unlock().unwrap_err().kind(),
+        ErrorKind::Unsupported
+      );
+    }
   }
 
   #[test]
@@ -1189,7 +1231,7 @@ mod test {
     RealSys.fs_write(path.join("file.txt"), "data").unwrap();
     let result =
       RealSys.fs_clone_file(path.join("file.txt"), path.join("cloned.txt"));
-    if cfg!(target_vendor = "apple") {
+    if cfg!(all(target_vendor = "apple", feature = "libc")) {
       assert!(result.is_ok());
       assert_eq!(
         RealSys.fs_read_to_string(path.join("cloned.txt")).unwrap(),
