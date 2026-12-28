@@ -82,6 +82,7 @@ use crate::boxed::FsReadDirBoxed;
 
 /// An error that includes context about the operation that failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct OperationError {
   operation: &'static str,
   kind: OperationErrorKind,
@@ -105,9 +106,9 @@ impl fmt::Display for OperationError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "failed to {}", self.operation)?;
     match &self.kind {
-      OperationErrorKind::WithPath(path) => write!(f, " '{}'", path)?,
+      OperationErrorKind::WithPath(path) => write!(f, " '{}'", path.display())?,
       OperationErrorKind::WithTwoPaths(from, to) => {
-        write!(f, " '{}' to '{}'", from, to)?
+        write!(f, " '{}' to '{}'", from.display(), to.display())?
       }
     }
     write!(f, ": {}", self.err)
@@ -122,11 +123,12 @@ impl Error for OperationError {
 
 /// The kind of context associated with an operation error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OperationErrorKind {
   /// Single path context.
-  WithPath(String),
+  WithPath(PathBuf),
   /// Two path context (e.g., copy, rename).
-  WithTwoPaths(String, String),
+  WithTwoPaths(PathBuf, PathBuf),
 }
 
 /// A wrapper that adds error context to sys_traits operations.
@@ -345,7 +347,7 @@ fn err_with_path(
     err.kind(),
     OperationError {
       operation,
-      kind: OperationErrorKind::WithPath(path.to_string_lossy().into_owned()),
+      kind: OperationErrorKind::WithPath(path.to_path_buf()),
       err,
     },
   )
@@ -363,8 +365,8 @@ fn err_with_two_paths(
     OperationError {
       operation,
       kind: OperationErrorKind::WithTwoPaths(
-        from.to_string_lossy().into_owned(),
-        to.to_string_lossy().into_owned(),
+        from.to_path_buf(),
+        to.to_path_buf(),
       ),
       err,
     },
@@ -917,7 +919,7 @@ mod tests {
     assert_eq!(op_err.operation(), "read");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
     );
     assert_eq!(
       err.to_string(),
@@ -937,7 +939,10 @@ mod tests {
     assert_eq!(op_err.operation(), "copy");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithTwoPaths("/src".to_string(), "/dst".to_string())
+      &OperationErrorKind::WithTwoPaths(
+        PathBuf::from("/src"),
+        PathBuf::from("/dst"),
+      )
     );
     assert_eq!(
       err.to_string(),
@@ -967,7 +972,7 @@ mod tests {
     assert_eq!(op_err.operation(), "read");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
     );
   }
 
@@ -1025,7 +1030,7 @@ mod tests {
     assert_eq!(op_err.operation(), "write");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent/test.txt".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent/test.txt"))
     );
   }
 
@@ -1072,7 +1077,7 @@ mod tests {
     assert_eq!(op_err.operation(), "remove");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
     );
   }
 
@@ -1114,8 +1119,8 @@ mod tests {
     assert_eq!(
       op_err.kind(),
       &OperationErrorKind::WithTwoPaths(
-        "/nonexistent".to_string(),
-        "/new.txt".to_string()
+        PathBuf::from("/nonexistent"),
+        PathBuf::from("/new.txt"),
       )
     );
   }
@@ -1152,7 +1157,7 @@ mod tests {
     assert_eq!(op_err.operation(), "stat");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
     );
   }
 
@@ -1208,7 +1213,7 @@ mod tests {
     assert_eq!(op_err.operation(), "read directory");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
     );
   }
 
@@ -1236,8 +1241,8 @@ mod tests {
     assert_eq!(
       op_err.kind(),
       &OperationErrorKind::WithTwoPaths(
-        "/nonexistent".to_string(),
-        "/link.txt".to_string()
+        PathBuf::from("/nonexistent"),
+        PathBuf::from("/link.txt"),
       )
     );
   }
@@ -1254,7 +1259,7 @@ mod tests {
     assert_eq!(op_err.operation(), "open");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/nonexistent".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
     );
   }
 
@@ -1427,7 +1432,7 @@ mod tests {
     assert_eq!(op_err.operation(), "set current directory");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/missing".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/missing"))
     );
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
   }
@@ -1484,7 +1489,7 @@ mod tests {
     assert_eq!(op_err.operation(), "stat");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/missing".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/missing"))
     );
 
     let err = meta_sys
@@ -1519,7 +1524,7 @@ mod tests {
     assert_eq!(op_err.operation(), "read directory");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/missing".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/missing"))
     );
   }
 
@@ -1559,7 +1564,7 @@ mod tests {
     assert_eq!(op_err.operation(), "read directory");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/restricted".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/restricted"))
     );
 
     let boxed_sys: &dyn FsReadDirBoxed = &sys;
@@ -1579,7 +1584,47 @@ mod tests {
     assert_eq!(op_err.operation(), "read directory");
     assert_eq!(
       op_err.kind(),
-      &OperationErrorKind::WithPath("/restricted".to_string())
+      &OperationErrorKind::WithPath(PathBuf::from("/restricted"))
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn test_operation_error_preserves_non_utf8_paths() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let sys = InMemorySys::default();
+    let bad_path = Path::new(OsStr::from_bytes(b"/nonexistent/\xff/file"));
+    let bad_dst = Path::new(OsStr::from_bytes(b"/dst/\xfe/file"));
+
+    let err = sys.with_paths_in_errors().fs_read(bad_path).unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath(bad_path.to_path_buf())
+    );
+    assert!(err.to_string().contains(&bad_path.display().to_string()));
+
+    let err = sys
+      .with_paths_in_errors()
+      .fs_rename(bad_path, bad_dst)
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithTwoPaths(
+        bad_path.to_path_buf(),
+        bad_dst.to_path_buf(),
+      )
     );
   }
 }
