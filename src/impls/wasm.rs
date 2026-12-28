@@ -6,14 +6,14 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use super::RealSys;
 use super::js_f64_to_u64;
 use super::wasm_path_to_str;
 use super::wasm_string_to_path;
-use super::RealSys;
 use crate::*;
 
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(module = "node:fs")]
 extern "C" {
@@ -36,7 +36,7 @@ extern "C" {
   fn is_fifo(this: &Stats) -> bool;
   #[wasm_bindgen(js_name = chmodSync, catch)]
   fn node_chmod_sync(path: &str, mode: u32)
-    -> std::result::Result<(), JsValue>;
+  -> std::result::Result<(), JsValue>;
   #[wasm_bindgen(js_name = copyFileSync, catch)]
   fn node_copy_file_sync(
     from: &str,
@@ -129,7 +129,7 @@ extern "C" {
   fn node_fstat_sync(fd: i32) -> std::result::Result<Stats, JsValue>;
   #[wasm_bindgen(js_name = ftruncateSync, catch)]
   fn node_ftruncate_sync(fd: i32, len: f64)
-    -> std::result::Result<(), JsValue>;
+  -> std::result::Result<(), JsValue>;
   #[wasm_bindgen(js_name = fsyncSync, catch)]
   fn node_fsync_sync(fd: i32) -> std::result::Result<(), JsValue>;
   #[wasm_bindgen(js_name = fdatasyncSync, catch)]
@@ -158,7 +158,7 @@ extern "C" {
   fn node_process_chdir(path: &str) -> std::result::Result<(), JsValue>;
   #[wasm_bindgen(js_name = umask, catch)]
   fn node_process_umask(mask: Option<u32>)
-    -> std::result::Result<u32, JsValue>;
+  -> std::result::Result<u32, JsValue>;
   #[wasm_bindgen(js_name = env, thread_local_v2)]
   static NODE_PROCESS_ENV: JsValue;
   #[wasm_bindgen(js_name = platform, thread_local_v2)]
@@ -614,9 +614,9 @@ fn parse_date_prop(value: &JsValue, prop: &'static str) -> Result<SystemTime> {
       format!("{} not supported", prop),
     ))
   } else if m.is_undefined() {
-    Err(Error::new(ErrorKind::Other, format!("{} not found", prop)))
+    Err(Error::other(format!("{} not found", prop)))
   } else {
-    Err(Error::new(ErrorKind::Other, format!("{} not a date", prop)))
+    Err(Error::other(format!("{} not a date", prop)))
   }
 }
 
@@ -630,10 +630,7 @@ fn parse_u32_prop(value: &JsValue, prop: &'static str) -> Result<u32> {
     if num >= 0.0 && num.fract() == 0.0 && num <= u32::MAX as f64 {
       Ok(num as u32)
     } else {
-      Err(Error::new(
-        ErrorKind::Other,
-        format!("{} is out of range for u32", prop),
-      ))
+      Err(Error::other(format!("{} is out of range for u32", prop)))
     }
   } else if m.is_null() {
     Err(Error::new(
@@ -641,10 +638,7 @@ fn parse_u32_prop(value: &JsValue, prop: &'static str) -> Result<u32> {
       format!("{} not supported", prop),
     ))
   } else {
-    Err(Error::new(
-      ErrorKind::Other,
-      format!("{} is not a valid number", prop),
-    ))
+    Err(Error::other(format!("{} is not a valid number", prop)))
   }
 }
 
@@ -654,41 +648,26 @@ fn parse_u64_prop(value: &JsValue, prop: &'static str) -> Result<u64> {
   }
   let m = get_prop(value, prop)?;
   if let Some(bigint) = m.dyn_ref::<js_sys::BigInt>() {
-    u64::try_from(bigint.clone()).map_err(|_| {
-      Error::new(
-        ErrorKind::Other,
-        format!("{} is out of range for u64", prop),
-      )
-    })
+    u64::try_from(bigint.clone())
+      .map_err(|_| Error::other(format!("{} is out of range for u64", prop)))
   } else if let Some(num) = m.as_f64() {
-    js_f64_to_u64(num).ok_or_else(|| {
-      Error::new(
-        ErrorKind::Other,
-        format!("{} is out of range for u64", prop),
-      )
-    })
+    js_f64_to_u64(num)
+      .ok_or_else(|| Error::other(format!("{} is out of range for u64", prop)))
   } else if m.is_null() {
     Err(Error::new(
       ErrorKind::Unsupported,
       format!("{} not supported", prop),
     ))
   } else if m.is_undefined() {
-    Err(Error::new(ErrorKind::Other, format!("{} not found", prop)))
+    Err(Error::other(format!("{} not found", prop)))
   } else {
-    Err(Error::new(
-      ErrorKind::Other,
-      format!("{} is not a number or bigint", prop),
-    ))
+    Err(Error::other(format!("{} is not a number or bigint", prop)))
   }
 }
 
 fn get_prop(value: &JsValue, prop: &'static str) -> Result<JsValue> {
-  js_sys::Reflect::get(value, &JsValue::from_str(prop)).map_err(|_| {
-    std::io::Error::new(
-      std::io::ErrorKind::Other,
-      format!("Failed to access {}", prop),
-    )
-  })
+  js_sys::Reflect::get(value, &JsValue::from_str(prop))
+    .map_err(|_| std::io::Error::other(format!("Failed to access {}", prop)))
 }
 
 impl BaseFsMetadata for RealSys {
@@ -873,7 +852,7 @@ pub struct WasmFsDirEntry {
 impl FsDirEntry for WasmFsDirEntry {
   type Metadata = WasmMetadata;
 
-  fn file_name(&self) -> Cow<OsStr> {
+  fn file_name(&self) -> Cow<'_, OsStr> {
     let name = js_sys::Reflect::get(&self.value, &JsValue::from_str("name"))
       .ok()
       .and_then(|v| v.as_string())
@@ -941,7 +920,7 @@ impl FsDirEntry for WasmFsDirEntry {
     }
   }
 
-  fn path(&self) -> Cow<Path> {
+  fn path(&self) -> Cow<'_, Path> {
     let name = js_sys::Reflect::get(&self.value, &JsValue::from_str("name"))
       .ok()
       .and_then(|v| v.as_string())
@@ -1294,7 +1273,7 @@ fn fstat_size(fd: i32) -> Result<u64> {
   let size = js_sys::Reflect::get(&metadata, &JsValue::from_str("size"))
     .map_err(js_value_to_io_error)?
     .as_f64()
-    .ok_or_else(|| Error::new(ErrorKind::Other, "Invalid file size"))?;
+    .ok_or_else(|| Error::other("Invalid file size"))?;
   js_f64_to_u64(size)
     .ok_or_else(|| Error::new(ErrorKind::InvalidData, "File size out of range"))
 }
@@ -1420,14 +1399,14 @@ fn js_value_to_io_error(js_value: wasm_bindgen::JsValue) -> Error {
     if let Some(error_kind) = maybe_kind {
       return Error::new(error_kind, message);
     } else {
-      return Error::new(ErrorKind::Other, message);
+      return Error::other(message);
     }
   }
 
   // Fallback for unknown error types
   if let Some(err_msg) = js_value.as_string() {
-    Error::new(ErrorKind::Other, err_msg)
+    Error::other(err_msg)
   } else {
-    Error::new(ErrorKind::Other, "An unknown JavaScript error occurred")
+    Error::other("An unknown JavaScript error occurred")
   }
 }

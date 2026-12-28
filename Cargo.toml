@@ -1,7 +1,7 @@
 [package]
 name = "sys_traits"
-version = "0.1.31"
-edition = "2021"
+version = "0.2.0"
+edition = "2024"
 exclude = [
   "/.github",
   "/.gitignore",
@@ -12,6 +12,7 @@ exclude = [
 ]
 license = "MIT"
 repository = "https://github.com/dsherret/sys_traits"
+rust-version = "1.89"
 description = "Trait per function for system related functionality."
 
 [package.metadata.docs.rs]
@@ -25,25 +26,27 @@ members = [
 
 [features]
 default = []
-libc = ["dep:libc"]
 memory = ["dep:parking_lot"]
-getrandom = ["dep:getrandom"]
-filetime = ["dep:filetime"]
-real = []
+real = [
+  "dep:filetime",
+  "dep:getrandom",
+  "dep:junction",
+  "dep:libc",
+  "dep:windows-sys",
+]
 serde = ["dep:serde"]
 serde_json = ["dep:serde_json", "serde"]
 strip_unc = []
-winapi = ["dep:junction", "dep:windows-sys"]
 wasm = ["real", "dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
-filetime = { version = "0.2", optional = true }
 parking_lot = { version = "0.12", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 sys_traits_macros = { version = "0.1.1", path = "./macros" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+filetime = { version = "0.2", optional = true }
 getrandom = { version = "0.2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -51,11 +54,11 @@ libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 junction = { version = ">=1.2.0,<3", optional = true }
-windows-sys = { version = "0.59", optional = true, features = ["Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { version = "0.3", optional = true }
-wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen = { version = "0.2.100", optional = true }
 
 [dev-dependencies]
 tempfile = "3.14"

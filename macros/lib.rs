@@ -4,17 +4,17 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use proc_macro2::TokenStream as TokenStream2;
 use proc_macro2::TokenTree;
-use quote::quote;
 use quote::ToTokens;
-use syn::parse::Nothing;
-use syn::parse_quote;
-use syn::punctuated::Punctuated;
+use quote::quote;
 use syn::GenericParam;
 use syn::Ident;
 use syn::ItemTrait;
 use syn::Meta;
 use syn::Token;
 use syn::TypeParam;
+use syn::parse::Nothing;
+use syn::parse_quote;
+use syn::punctuated::Punctuated;
 
 /// Automatically implements a trait for any type that implements all of its
 /// supertraits.

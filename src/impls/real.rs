@@ -8,8 +8,8 @@ use std::time::SystemTime;
 
 use io::IsTerminal;
 
-use super::strip_unc_prefix;
 use super::RealSys;
+use super::strip_unc_prefix;
 
 use crate::*;
 
@@ -48,18 +48,24 @@ impl EnvVars for RealSys {
 impl BaseEnvRemoveVar for RealSys {
   #[inline]
   fn base_env_remove_var(&self, key: &OsStr) {
-    env::remove_var(key);
+    // SAFETY: callers must ensure no concurrent env reads on Unix
+    unsafe {
+      env::remove_var(key);
+    }
   }
 }
 
 impl BaseEnvSetVar for RealSys {
   #[inline]
   fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
-    env::set_var(key, value);
+    // SAFETY: callers must ensure no concurrent env reads on Unix
+    unsafe {
+      env::set_var(key, value);
+    }
   }
 }
 
-#[cfg(all(unix, feature = "libc"))]
+#[cfg(unix)]
 impl EnvUmask for RealSys {
   fn env_umask(&self) -> std::io::Result<u32> {
     use libc::mode_t;
@@ -86,7 +92,7 @@ impl EnvUmask for RealSys {
   }
 }
 
-#[cfg(all(unix, feature = "libc"))]
+#[cfg(unix)]
 impl EnvSetUmask for RealSys {
   fn env_set_umask(&self, value: u32) -> std::io::Result<u32> {
     // SAFETY: libc calls
@@ -110,10 +116,7 @@ impl EnvSetUmask for RealSys {
   }
 }
 
-#[cfg(any(
-  all(target_os = "windows", feature = "winapi"),
-  all(unix, feature = "libc")
-))]
+#[cfg(any(target_os = "windows", unix))]
 impl EnvCacheDir for RealSys {
   #[inline]
   fn env_cache_dir(&self) -> Option<PathBuf> {
@@ -123,19 +126,16 @@ impl EnvCacheDir for RealSys {
 
 /// Uses the provided env for environment variables and the home
 /// directory, but falls back to real sys calls.
-#[cfg(any(
-  all(target_os = "windows", feature = "winapi"),
-  all(unix, feature = "libc")
-))]
+#[cfg(any(target_os = "windows", unix))]
 pub fn real_cache_dir_with_env(
   env: &(impl EnvVar + EnvHomeDir),
 ) -> Option<PathBuf> {
-  #[cfg(all(target_os = "windows", feature = "winapi"))]
+  #[cfg(target_os = "windows")]
   {
     let _ = env;
     known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
   }
-  #[cfg(all(unix, feature = "libc"))]
+  #[cfg(unix)]
   {
     if cfg!(target_os = "macos") {
       env.env_home_dir().map(|h| h.join("Library/Caches"))
@@ -147,17 +147,14 @@ pub fn real_cache_dir_with_env(
   }
 }
 
-#[cfg(any(
-  all(target_os = "windows", feature = "winapi"),
-  all(unix, feature = "libc")
-))]
+#[cfg(any(target_os = "windows", unix))]
 impl EnvHomeDir for RealSys {
   fn env_home_dir(&self) -> Option<PathBuf> {
     real_home_dir_with_env(self)
   }
 }
 
-#[cfg(all(target_os = "windows", feature = "winapi"))]
+#[cfg(target_os = "windows")]
 impl EnvProgramsDir for RealSys {
   fn env_programs_dir(&self) -> Option<PathBuf> {
     known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_UserProgramFiles)
@@ -174,43 +171,48 @@ impl EnvProgramsDir for RealSys {
 
 /// Uses the provided env for environment variables, but falls
 /// back to real sys calls.
-#[cfg(any(
-  all(target_os = "windows", feature = "winapi"),
-  all(unix, feature = "libc")
-))]
+#[cfg(any(target_os = "windows", unix))]
 pub fn real_home_dir_with_env(env: &impl EnvVar) -> Option<PathBuf> {
-  #[cfg(all(target_os = "windows", feature = "winapi"))]
+  #[cfg(target_os = "windows")]
   {
     env.env_var_path("USERPROFILE").or_else(|| {
       known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile)
     })
   }
-  #[cfg(all(unix, feature = "libc"))]
+  #[cfg(unix)]
   {
     // This piece of code was taken from the deprecated home_dir() function in Rust's standard library
-    unsafe fn fallback() -> Option<std::ffi::OsString> {
+    fn fallback() -> Option<std::ffi::OsString> {
       const MAX_BUF_SIZE: usize = 1024 * 1024;
-      let mut amt = match libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) {
+      // SAFETY: libc sysconf call
+      let sysconf_max = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
+      let mut amt = match sysconf_max {
         n if n <= 0 => 1024_usize,
         n => (n as usize).min(MAX_BUF_SIZE),
       };
       loop {
         let mut buf = vec![0 as libc::c_char; amt];
-        let mut passwd: libc::passwd = std::mem::zeroed();
-        let mut result = std::ptr::null_mut();
-        let status = libc::getpwuid_r(
-          libc::getuid(),
-          &mut passwd,
-          buf.as_mut_ptr(),
-          buf.len(),
-          &mut result,
-        );
+        // SAFETY: zeroed libc::passwd struct and getpwuid_r call with valid buffer
+        let (status, result, passwd) = unsafe {
+          let mut passwd: libc::passwd = std::mem::zeroed();
+          let mut result = std::ptr::null_mut();
+          let status = libc::getpwuid_r(
+            libc::getuid(),
+            &mut passwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+          );
+          (status, result, passwd)
+        };
         if status == 0 {
           if result.is_null() || passwd.pw_dir.is_null() {
             return None;
           }
-          let bytes =
-            std::ffi::CStr::from_ptr(passwd.pw_dir).to_bytes().to_vec();
+          // SAFETY: getpwuid_r succeeded and pw_dir points into `buf` as a NUL-terminated string
+          let bytes = unsafe { std::ffi::CStr::from_ptr(passwd.pw_dir) }
+            .to_bytes()
+            .to_vec();
           if bytes.is_empty() {
             return None;
           }
@@ -227,10 +229,9 @@ pub fn real_home_dir_with_env(env: &impl EnvVar) -> Option<PathBuf> {
       }
     }
 
-    env.env_var_path("HOME").or_else(|| {
-      // SAFETY: libc
-      unsafe { fallback().map(PathBuf::from) }
-    })
+    env
+      .env_var_path("HOME")
+      .or_else(|| fallback().map(PathBuf::from))
   }
 }
 
@@ -308,7 +309,7 @@ impl BaseFsSymlinkChown for RealSys {
   }
 }
 
-#[cfg(all(target_vendor = "apple", feature = "libc"))]
+#[cfg(target_vendor = "apple")]
 impl BaseFsCloneFile for RealSys {
   #[inline]
   fn base_fs_clone_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -324,12 +325,12 @@ impl BaseFsCloneFile for RealSys {
   }
 }
 
-#[cfg(not(all(target_vendor = "apple", feature = "libc")))]
+#[cfg(not(target_vendor = "apple"))]
 impl BaseFsCloneFile for RealSys {
   fn base_fs_clone_file(&self, _from: &Path, _to: &Path) -> io::Result<()> {
     Err(std::io::Error::new(
       ErrorKind::Unsupported,
-      "clonefile is not supported on this platform or the libc feature in sys_traits is not enabled",
+      "clonefile is not supported on this platform",
     ))
   }
 }
@@ -373,17 +374,9 @@ impl BaseFsCreateJunction for RealSys {
     original: &Path,
     junction: &Path,
   ) -> io::Result<()> {
-    #[cfg(all(target_os = "windows", feature = "winapi"))]
+    #[cfg(target_os = "windows")]
     {
       junction::create(original, junction)
-    }
-    #[cfg(all(target_os = "windows", not(feature = "winapi")))]
-    {
-      _ = (original, junction);
-      Err(Error::new(
-        ErrorKind::Unsupported,
-        "Enable the 'winapi' feature in sys_traits for junction support.",
-      ))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -527,13 +520,13 @@ impl BaseFsMetadata for RealSys {
     fs::symlink_metadata(path).map(RealFsMetadata)
   }
 
-  #[cfg(any(all(unix, feature = "libc"), all(windows, feature = "winapi")))]
+  #[cfg(any(unix, windows))]
   #[inline]
   fn base_fs_exists_no_err(&self, path: &Path) -> bool {
     #[cfg(unix)]
     {
-      use libc::access;
       use libc::F_OK;
+      use libc::access;
       use std::os::unix::ffi::OsStrExt;
 
       let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -728,7 +721,6 @@ impl BaseFsRename for RealSys {
   }
 }
 
-#[cfg(feature = "filetime")]
 impl BaseFsSetFileTimes for RealSys {
   #[inline]
   fn base_fs_set_file_times(
@@ -743,7 +735,6 @@ impl BaseFsSetFileTimes for RealSys {
   }
 }
 
-#[cfg(feature = "filetime")]
 impl BaseFsSetSymlinkFileTimes for RealSys {
   #[inline]
   fn base_fs_set_symlink_file_times(
@@ -883,142 +874,36 @@ impl FsFileIsTerminal for RealFsFile {
 }
 
 impl FsFileLock for RealFsFile {
+  #[inline]
   fn fs_file_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
-    lock_file(&self.0, mode, false)
+    match mode {
+      FsFileLockMode::Shared => self.0.lock_shared(),
+      FsFileLockMode::Exclusive => self.0.lock(),
+    }
   }
 
+  #[inline]
   fn fs_file_try_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
-    lock_file(&self.0, mode, true)
+    let result = match mode {
+      FsFileLockMode::Shared => self.0.try_lock_shared(),
+      FsFileLockMode::Exclusive => self.0.try_lock(),
+    };
+    result.map_err(map_try_lock_err)
   }
 
+  #[inline]
   fn fs_file_unlock(&mut self) -> io::Result<()> {
-    unlock_file(&self.0)
+    self.0.unlock()
   }
 }
 
-#[cfg(all(unix, feature = "libc"))]
-fn lock_file(
-  file: &fs::File,
-  mode: FsFileLockMode,
-  try_lock: bool,
-) -> Result<()> {
-  let operation = match mode {
-    FsFileLockMode::Shared => libc::LOCK_SH,
-    FsFileLockMode::Exclusive => libc::LOCK_EX,
-  } | if try_lock { libc::LOCK_NB } else { 0 };
-
-  flock(file, operation)
-}
-
-#[cfg(all(unix, feature = "libc"))]
-#[inline]
-fn unlock_file(file: &fs::File) -> Result<()> {
-  flock(file, libc::LOCK_UN)
-}
-
-#[cfg(all(unix, feature = "libc"))]
-fn flock(file: &fs::File, operation: i32) -> Result<()> {
-  use std::os::unix::io::AsRawFd;
-
-  let fd = file.as_raw_fd();
-  retry_on_eintr(|| {
-    // SAFETY: libc calls
-    let result = unsafe { libc::flock(fd, operation) };
-    if result < 0 {
-      Err(Error::last_os_error())
-    } else {
-      Ok(())
-    }
-  })
-}
-
-#[cfg(all(unix, feature = "libc"))]
-fn retry_on_eintr(mut op: impl FnMut() -> Result<()>) -> Result<()> {
-  loop {
-    match op() {
-      Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-      result => return result,
+fn map_try_lock_err(err: std::fs::TryLockError) -> Error {
+  match err {
+    std::fs::TryLockError::Error(err) => err,
+    std::fs::TryLockError::WouldBlock => {
+      Error::new(ErrorKind::WouldBlock, "file is already locked")
     }
   }
-}
-
-#[cfg(all(windows, feature = "winapi"))]
-fn lock_file(
-  file: &fs::File,
-  mode: FsFileLockMode,
-  try_lock: bool,
-) -> Result<()> {
-  use std::os::windows::io::AsRawHandle;
-
-  use windows_sys::Win32::Foundation::FALSE;
-  use windows_sys::Win32::Storage::FileSystem::LockFileEx;
-  use windows_sys::Win32::Storage::FileSystem::LOCKFILE_EXCLUSIVE_LOCK;
-  use windows_sys::Win32::Storage::FileSystem::LOCKFILE_FAIL_IMMEDIATELY;
-
-  let flags = match mode {
-    FsFileLockMode::Shared => 0,
-    FsFileLockMode::Exclusive => LOCKFILE_EXCLUSIVE_LOCK,
-  } | if try_lock {
-    LOCKFILE_FAIL_IMMEDIATELY
-  } else {
-    0
-  };
-
-  // SAFETY: winapi calls
-  unsafe {
-    let mut overlapped = std::mem::zeroed();
-    let success =
-      LockFileEx(file.as_raw_handle(), flags, 0, !0, !0, &mut overlapped);
-    if success == FALSE {
-      Err(Error::last_os_error())
-    } else {
-      Ok(())
-    }
-  }
-}
-
-#[cfg(all(windows, feature = "winapi"))]
-fn unlock_file(file: &fs::File) -> Result<()> {
-  use std::os::windows::io::AsRawHandle;
-
-  use windows_sys::Win32::Foundation::FALSE;
-  use windows_sys::Win32::Storage::FileSystem::UnlockFile;
-
-  // SAFETY: winapi calls
-  unsafe {
-    let success = UnlockFile(file.as_raw_handle(), 0, 0, !0, !0);
-    if success == FALSE {
-      Err(Error::last_os_error())
-    } else {
-      Ok(())
-    }
-  }
-}
-
-#[cfg(not(any(
-  all(unix, feature = "libc"),
-  all(windows, feature = "winapi")
-)))]
-fn lock_file(
-  _file: &fs::File,
-  _mode: FsFileLockMode,
-  _try_lock: bool,
-) -> Result<()> {
-  Err(Error::new(
-    ErrorKind::Unsupported,
-    "file locking is not supported on this platform or the libc/winapi feature is not enabled",
-  ))
-}
-
-#[cfg(not(any(
-  all(unix, feature = "libc"),
-  all(windows, feature = "winapi")
-)))]
-fn unlock_file(_file: &fs::File) -> Result<()> {
-  Err(Error::new(
-    ErrorKind::Unsupported,
-    "file locking is not supported on this platform or the libc/winapi feature is not enabled",
-  ))
 }
 
 impl FsFileSetLen for RealFsFile {
@@ -1117,12 +1002,10 @@ impl SystemTimeNow for RealSys {
   }
 }
 
-#[cfg(feature = "getrandom")]
 impl crate::SystemRandom for RealSys {
   #[inline]
   fn sys_random(&self, buf: &mut [u8]) -> Result<()> {
-    getrandom::getrandom(buf)
-      .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))
+    getrandom::getrandom(buf).map_err(|err| Error::other(err.to_string()))
   }
 }
 
@@ -1169,7 +1052,7 @@ fn unix_timestamp_to_system_time(secs: i64, nsecs: i64) -> Result<SystemTime> {
   })
 }
 
-#[cfg(all(windows, feature = "winapi"))]
+#[cfg(windows)]
 fn known_folder(folder_id: *const windows_sys::core::GUID) -> Option<PathBuf> {
   use std::ffi::c_void;
   use std::os::windows::ffi::OsStringExt;
@@ -1209,17 +1092,14 @@ fn known_folder(folder_id: *const windows_sys::core::GUID) -> Option<PathBuf> {
 mod test {
   use super::*;
 
-  #[cfg(any(
-    all(target_os = "windows", feature = "winapi"),
-    all(unix, feature = "libc")
-  ))]
+  #[cfg(any(target_os = "windows", unix))]
   #[test]
   fn test_known_folders() {
     assert!(RealSys.env_cache_dir().is_some());
     assert!(RealSys.env_home_dir().is_some());
   }
 
-  #[cfg(all(target_os = "windows", feature = "winapi"))]
+  #[cfg(target_os = "windows")]
   #[test]
   fn test_known_folder_programs_dir() {
     // was failing on gh actions for some reason
@@ -1228,7 +1108,7 @@ mod test {
     }
   }
 
-  #[cfg(all(unix, feature = "libc"))]
+  #[cfg(unix)]
   #[test]
   fn test_umask() {
     let original_umask = RealSys.env_umask().unwrap();
@@ -1253,39 +1133,36 @@ mod test {
   #[test]
   fn lock_file() {
     let sys = RealSys;
-    let mut file = sys.fs_open("Cargo.toml", &OpenOptions::new_read()).unwrap();
-    if cfg!(any(
-      all(windows, feature = "winapi"),
-      all(unix, feature = "libc")
-    )) {
-      file.fs_file_lock(FsFileLockMode::Shared).unwrap();
-      file.fs_file_unlock().unwrap();
-      file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
-      file.fs_file_unlock().unwrap();
-      file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
-      file.fs_file_unlock().unwrap();
-      file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
-      file.fs_file_unlock().unwrap();
-    } else {
-      assert_eq!(
-        file
-          .fs_file_lock(FsFileLockMode::Shared)
-          .unwrap_err()
-          .kind(),
-        ErrorKind::Unsupported
-      );
-      assert_eq!(
-        file
-          .fs_file_try_lock(FsFileLockMode::Exclusive)
-          .unwrap_err()
-          .kind(),
-        ErrorKind::Unsupported
-      );
-      assert_eq!(
-        file.fs_file_unlock().unwrap_err().kind(),
-        ErrorKind::Unsupported
-      );
-    }
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file_path = temp_dir.path().join("lock.txt");
+    sys.fs_write(&file_path, "lock").unwrap();
+
+    let mut opts = OpenOptions::new_read();
+    opts.write = true;
+    let mut file = sys.fs_open(&file_path, &opts).unwrap();
+    file.fs_file_lock(FsFileLockMode::Shared).unwrap();
+    file.fs_file_unlock().unwrap();
+    file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
+    file.fs_file_unlock().unwrap();
+    file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
+    let mut other = sys.fs_open(&file_path, &opts).unwrap();
+    assert_eq!(
+      other
+        .fs_file_try_lock(FsFileLockMode::Exclusive)
+        .unwrap_err()
+        .kind(),
+      ErrorKind::WouldBlock
+    );
+    assert_eq!(
+      other
+        .fs_file_try_lock(FsFileLockMode::Shared)
+        .unwrap_err()
+        .kind(),
+      ErrorKind::WouldBlock
+    );
+    file.fs_file_unlock().unwrap();
+    file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
+    file.fs_file_unlock().unwrap();
   }
 
   #[test]
@@ -1301,7 +1178,7 @@ mod test {
     RealSys.fs_write(path.join("file.txt"), "data").unwrap();
     let result =
       RealSys.fs_clone_file(path.join("file.txt"), path.join("cloned.txt"));
-    if cfg!(all(target_vendor = "apple", feature = "libc")) {
+    if cfg!(target_vendor = "apple") {
       assert!(result.is_ok());
       assert_eq!(
         RealSys.fs_read_to_string(path.join("cloned.txt")).unwrap(),
@@ -1383,7 +1260,7 @@ mod test {
     assert_eq!(real_meta.changed().unwrap(), expected);
   }
 
-  #[cfg(all(unix, feature = "libc"))]
+  #[cfg(unix)]
   #[test]
   fn test_real_home_dir_with_env_fallback() {
     struct EmptyEnv;
@@ -1396,30 +1273,5 @@ mod test {
     let home = real_home_dir_with_env(&EmptyEnv);
     assert!(home.is_some());
     assert!(!home.unwrap().as_os_str().is_empty());
-  }
-
-  #[cfg(all(unix, feature = "libc"))]
-  #[test]
-  fn test_retry_on_eintr() {
-    let mut attempts = 0;
-    retry_on_eintr(|| {
-      attempts += 1;
-      if attempts < 3 {
-        Err(Error::new(ErrorKind::Interrupted, "interrupted"))
-      } else {
-        Ok(())
-      }
-    })
-    .unwrap();
-    assert_eq!(attempts, 3);
-
-    let mut attempts = 0;
-    let err = retry_on_eintr(|| {
-      attempts += 1;
-      Err(Error::new(ErrorKind::WouldBlock, "would block"))
-    })
-    .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::WouldBlock);
-    assert_eq!(attempts, 1);
   }
 }

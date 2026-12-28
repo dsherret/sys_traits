@@ -7,9 +7,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use sys_traits::impls::wasm_path_to_str;
-use sys_traits::impls::CwdSys;
-use sys_traits::impls::RealSys;
 use sys_traits::CreateDirOptions;
 use sys_traits::EnvCacheDir;
 use sys_traits::EnvCurrentDir;
@@ -61,8 +58,11 @@ use sys_traits::OpenOptions;
 use sys_traits::SystemRandom;
 use sys_traits::SystemTimeNow;
 use sys_traits::ThreadSleep;
-use wasm_bindgen::prelude::wasm_bindgen;
+use sys_traits::impls::CwdSys;
+use sys_traits::impls::RealSys;
+use sys_traits::impls::wasm_path_to_str;
 use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen]
 extern "C" {
@@ -113,13 +113,17 @@ fn run() -> std::io::Result<()> {
   // env_vars_os / env_vars
   {
     let vars: Vec<_> = sys.env_vars_os().collect();
-    assert!(vars
-      .iter()
-      .any(|(k, v)| k == "SYS_TRAITS_TEST" && v == "Value"));
+    assert!(
+      vars
+        .iter()
+        .any(|(k, v)| k == "SYS_TRAITS_TEST" && v == "Value")
+    );
     let vars: Vec<_> = sys.env_vars().collect();
-    assert!(vars
-      .iter()
-      .any(|(k, v)| k == "SYS_TRAITS_TEST" && v == "Value"));
+    assert!(
+      vars
+        .iter()
+        .any(|(k, v)| k == "SYS_TRAITS_TEST" && v == "Value")
+    );
   }
 
   sys.env_remove_var("SYS_TRAITS_TEST");

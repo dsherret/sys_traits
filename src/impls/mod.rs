@@ -14,25 +14,19 @@ pub struct RealSys;
 #[cfg(all(
   feature = "real",
   not(target_arch = "wasm32"),
-  any(
-    all(target_os = "windows", feature = "winapi"),
-    all(unix, feature = "libc")
-  )
+  any(target_os = "windows", unix)
 ))]
 pub use real::real_cache_dir_with_env;
 #[cfg(all(
   feature = "real",
   not(target_arch = "wasm32"),
-  any(
-    all(target_os = "windows", feature = "winapi"),
-    all(unix, feature = "libc")
-  )
+  any(target_os = "windows", unix)
 ))]
 pub use real::real_home_dir_with_env;
 
 #[cfg(feature = "memory")]
 mod in_memory;
-#[cfg(all(feature = "real", not(target_arch = "wasm32"),))]
+#[cfg(all(feature = "real", not(target_arch = "wasm32")))]
 mod real;
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 mod wasm;

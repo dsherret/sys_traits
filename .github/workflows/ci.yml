@@ -52,27 +52,24 @@ jobs:
           cargo build --no-default-features
           cargo build --all-features
           cargo build --features real
-          cargo build --features real,libc,winapi
-          cargo build --features real,filetime
+          cargo build --features real,strip_unc
           cargo build --features memory
           cargo build --features memory,serde_json
-          cargo build --features real,getrandom
-          cargo build --features getrandom
-          cargo build --features getrandom,memory
           cargo build --features strip_unc
           cargo build --features serde
           rustup target add wasm32-unknown-unknown
           # builds wasm without wasm feature
           cargo build --target wasm32-unknown-unknown
           cargo build --target wasm32-unknown-unknown --features real
-          cargo build --target wasm32-unknown-unknown --features memory,getrandom
+          cargo build --target wasm32-unknown-unknown --features memory
           cargo build --target wasm32-unknown-unknown --features wasm
+          cargo build --target wasm32-unknown-unknown --all-features
 
       - name: Build android linux
         if: contains(matrix.os, 'ubuntu')
         run: |
           rustup target add aarch64-linux-android
-          cargo build --features real,libc,winapi --target aarch64-linux-android
+          cargo build --features real --target aarch64-linux-android
 
       - name: Test
         run: |

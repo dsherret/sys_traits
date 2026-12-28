@@ -901,13 +901,13 @@ impl<T: BaseFsWrite + ?Sized> SysWithPathsInErrors<'_, T> {
 #[cfg(all(test, feature = "memory"))]
 mod tests {
   use super::*;
-  use crate::impls::InMemorySys;
   use crate::EnvCurrentDir;
   use crate::FsCreateDir;
   use crate::FsCreateDirAll;
   use crate::FsMetadata;
   use crate::FsRead;
   use crate::FsWrite;
+  use crate::impls::InMemorySys;
   use std::io::Read;
   use std::io::Write;
 
@@ -1340,10 +1340,12 @@ mod tests {
     let sys = InMemorySys::new_with_cwd("/");
     sys.fs_write("/test.txt", b"hello").unwrap();
     assert!(sys.with_paths_in_errors().fs_exists("/test.txt").unwrap());
-    assert!(!sys
-      .with_paths_in_errors()
-      .fs_exists("/nonexistent")
-      .unwrap());
+    assert!(
+      !sys
+        .with_paths_in_errors()
+        .fs_exists("/nonexistent")
+        .unwrap()
+    );
   }
 
   #[test]
@@ -1361,9 +1363,11 @@ mod tests {
       .fs_create_dir("/dir", &CreateDirOptions::default())
       .unwrap();
     sys.fs_write("/dir/file.txt", b"hello").unwrap();
-    assert!(sys
-      .with_paths_in_errors()
-      .fs_is_file_no_err("/dir/file.txt"));
+    assert!(
+      sys
+        .with_paths_in_errors()
+        .fs_is_file_no_err("/dir/file.txt")
+    );
     assert!(!sys.with_paths_in_errors().fs_is_file_no_err("/dir"));
     assert!(!sys.with_paths_in_errors().fs_is_file_no_err("/nonexistent"));
   }
