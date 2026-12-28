@@ -647,7 +647,7 @@ pub trait BaseFsMetadata {
   }
 }
 
-/// These two functions are so cloesly related that it becomes verbose to
+/// These two functions are so closely related that it becomes verbose to
 /// separate them out into two traits.
 pub trait FsMetadata: BaseFsMetadata {
   #[inline]

@@ -5,16 +5,18 @@ Trait per function for system related functionality.
 Write functions that specify only the system functions they need.
 
 ```rs
-use sys_traits::FsWriteFile;
+use std::path::Path;
+
+use sys_traits::FsWrite;
 use sys_traits::SystemRandom;
 
-pub fn write_random_data<TSys: FsWriteFile + SystemRandom>(
+pub fn write_random_data<TSys: FsWrite + SystemRandom>(
   sys: &TSys,
   file_path: &Path,
 ) -> std::io::Result<()> {
   let mut buf = [0u8; 16];
   sys.sys_random(&mut buf)?;
-  sys.fs_write_file(file_path, buf)
+  sys.fs_write(file_path, buf)
 }
 ```
 
@@ -29,11 +31,11 @@ This is useful for aliasing and reducing verbosity when using this crate.
 
 ```diff
 +#[sys_traits::auto_impl]
-pub trait WriteRandomDataSys: FsWriteFile + SystemRandom
+pub trait WriteRandomDataSys: FsWrite + SystemRandom
 {
 }
 
--impl<T> DenoResolverSys for T where T: FsWriteFile + SystemRandom
+-impl<T> WriteRandomDataSys for T where T: FsWrite + SystemRandom
 -{
 -}
 ```
@@ -42,11 +44,9 @@ pub trait WriteRandomDataSys: FsWriteFile + SystemRandom
 
 Comes with two implementations that implement all the traits.
 
-- `sys_traits::impl::RealSys` - A real implementation of the current system.
-  - Automatically works with Wasm in Deno
-  - Will implement Node.js support once I need it
-    (https://github.com/dsherret/sys_traits/issues/4)
-- `sys_traits::impl::InMemorySys` - An in-memory system useful for testing.
+- `sys_traits::impls::RealSys` - A real implementation of the current system.
+  - Works with Wasm in Deno and Node.js.
+- `sys_traits::impls::InMemorySys` - An in-memory system useful for testing.
 
 ## Instance-scoped current directory
 
@@ -55,8 +55,10 @@ changing the process current directory. Clones of the wrapper share current
 directory changes.
 
 ```rs
-use sys_traits::impls::{CwdSys, RealSys};
-use sys_traits::{EnvSetCurrentDir, FsRead};
+use sys_traits::EnvSetCurrentDir;
+use sys_traits::FsRead;
+use sys_traits::impls::CwdSys;
+use sys_traits::impls::RealSys;
 
 let sys = CwdSys::new(RealSys)?;
 sys.env_set_current_dir("/project")?;
