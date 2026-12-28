@@ -243,21 +243,21 @@ impl<F: FsFileIsTerminal> FsFileIsTerminal for FsFileWithPathsInErrors<F> {
 }
 
 impl<F: FsFileLock> FsFileLock for FsFileWithPathsInErrors<F> {
-  fn fs_file_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_lock(&self, mode: FsFileLockMode) -> io::Result<()> {
     self
       .file
       .fs_file_lock(mode)
       .map_err(|e| self.wrap_err("lock", e))
   }
 
-  fn fs_file_try_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_try_lock(&self, mode: FsFileLockMode) -> io::Result<()> {
     self
       .file
       .fs_file_try_lock(mode)
       .map_err(|e| self.wrap_err("try lock", e))
   }
 
-  fn fs_file_unlock(&mut self) -> io::Result<()> {
+  fn fs_file_unlock(&self) -> io::Result<()> {
     self
       .file
       .fs_file_unlock()
@@ -277,7 +277,7 @@ impl<F: FsFileMetadata> FsFileMetadata for FsFileWithPathsInErrors<F> {
 impl<F: FsFileSetPermissions> FsFileSetPermissions
   for FsFileWithPathsInErrors<F>
 {
-  fn fs_file_set_permissions(&mut self, mode: u32) -> io::Result<()> {
+  fn fs_file_set_permissions(&self, mode: u32) -> io::Result<()> {
     self
       .file
       .fs_file_set_permissions(mode)
@@ -286,7 +286,7 @@ impl<F: FsFileSetPermissions> FsFileSetPermissions
 }
 
 impl<F: FsFileSetTimes> FsFileSetTimes for FsFileWithPathsInErrors<F> {
-  fn fs_file_set_times(&mut self, times: FsFileTimes) -> io::Result<()> {
+  fn fs_file_set_times(&self, times: FsFileTimes) -> io::Result<()> {
     self
       .file
       .fs_file_set_times(times)
@@ -295,7 +295,7 @@ impl<F: FsFileSetTimes> FsFileSetTimes for FsFileWithPathsInErrors<F> {
 }
 
 impl<F: FsFileSetLen> FsFileSetLen for FsFileWithPathsInErrors<F> {
-  fn fs_file_set_len(&mut self, size: u64) -> io::Result<()> {
+  fn fs_file_set_len(&self, size: u64) -> io::Result<()> {
     self
       .file
       .fs_file_set_len(size)
@@ -304,7 +304,7 @@ impl<F: FsFileSetLen> FsFileSetLen for FsFileWithPathsInErrors<F> {
 }
 
 impl<F: FsFileSyncAll> FsFileSyncAll for FsFileWithPathsInErrors<F> {
-  fn fs_file_sync_all(&mut self) -> io::Result<()> {
+  fn fs_file_sync_all(&self) -> io::Result<()> {
     self
       .file
       .fs_file_sync_all()
@@ -313,7 +313,7 @@ impl<F: FsFileSyncAll> FsFileSyncAll for FsFileWithPathsInErrors<F> {
 }
 
 impl<F: FsFileSyncData> FsFileSyncData for FsFileWithPathsInErrors<F> {
-  fn fs_file_sync_data(&mut self) -> io::Result<()> {
+  fn fs_file_sync_data(&self) -> io::Result<()> {
     self
       .file
       .fs_file_sync_data()

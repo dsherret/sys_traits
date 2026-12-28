@@ -939,10 +939,7 @@ impl BaseFsRemoveDir for RealSys {
 impl BaseFsRemoveDirAll for RealSys {
   fn base_fs_remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
     let s = wasm_path_to_str(path);
-    let options = ObjectBuilder::new()
-      .field_from("recursive", true)
-      .field_from("force", true)
-      .build();
+    let options = ObjectBuilder::new().field_from("recursive", true).build();
     node_rm_sync(&s, &JsValue::from(options)).map_err(js_value_to_io_error)
   }
 }
@@ -1092,21 +1089,21 @@ impl FsFileIsTerminal for WasmFile {
 }
 
 impl FsFileLock for WasmFile {
-  fn fs_file_lock(&mut self, _mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_lock(&self, _mode: FsFileLockMode) -> io::Result<()> {
     Err(io::Error::new(
       io::ErrorKind::Unsupported,
       "file locking is not supported",
     ))
   }
 
-  fn fs_file_try_lock(&mut self, _mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_try_lock(&self, _mode: FsFileLockMode) -> io::Result<()> {
     Err(io::Error::new(
       io::ErrorKind::Unsupported,
       "file locking is not supported",
     ))
   }
 
-  fn fs_file_unlock(&mut self) -> io::Result<()> {
+  fn fs_file_unlock(&self) -> io::Result<()> {
     Err(io::Error::new(
       io::ErrorKind::Unsupported,
       "file locking is not supported",
@@ -1115,7 +1112,7 @@ impl FsFileLock for WasmFile {
 }
 
 impl FsFileSetLen for WasmFile {
-  fn fs_file_set_len(&mut self, size: u64) -> std::io::Result<()> {
+  fn fs_file_set_len(&self, size: u64) -> std::io::Result<()> {
     if size > MAX_SAFE_JS_INT {
       return Err(Error::new(
         ErrorKind::InvalidInput,
@@ -1135,21 +1132,20 @@ impl FsFileMetadata for WasmFile {
 }
 
 impl FsFileSetPermissions for WasmFile {
-  fn fs_file_set_permissions(&mut self, mode: u32) -> std::io::Result<()> {
+  fn fs_file_set_permissions(&self, mode: u32) -> std::io::Result<()> {
     if is_windows() {
-      return Ok(()); // ignore
+      return Err(std::io::Error::new(
+        ErrorKind::Unsupported,
+        "cannot set file permissions on this platform",
+      ));
     }
     node_fchmod_sync(self.fd, mode).map_err(js_value_to_io_error)
   }
 }
 
 impl FsFileSetTimes for WasmFile {
-  fn fs_file_set_times(
-    &mut self,
-    file_times: FsFileTimes,
-  ) -> std::io::Result<()> {
-    let FsFileTimes { accessed, modified } = file_times;
-    let (atime, mtime) = match (accessed, modified) {
+  fn fs_file_set_times(&self, file_times: FsFileTimes) -> std::io::Result<()> {
+    let (atime, mtime) = match (file_times.accessed, file_times.modified) {
       (Some(atime), Some(mtime)) => (atime, mtime),
       (Some(atime), None) => {
         let metadata = self.fs_file_metadata()?;
@@ -1172,14 +1168,14 @@ impl FsFileSetTimes for WasmFile {
 
 impl FsFileSyncAll for WasmFile {
   #[inline]
-  fn fs_file_sync_all(&mut self) -> io::Result<()> {
+  fn fs_file_sync_all(&self) -> io::Result<()> {
     node_fsync_sync(self.fd).map_err(js_value_to_io_error)
   }
 }
 
 impl FsFileSyncData for WasmFile {
   #[inline]
-  fn fs_file_sync_data(&mut self) -> io::Result<()> {
+  fn fs_file_sync_data(&self) -> io::Result<()> {
     node_fdatasync_sync(self.fd).map_err(js_value_to_io_error)
   }
 }

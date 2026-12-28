@@ -212,11 +212,6 @@ pub trait EnvTempDir {
 
 // #### FILE SYSTEM ####
 
-#[cfg(windows)]
-type CustomFlagsValue = u32;
-#[cfg(not(windows))]
-type CustomFlagsValue = i32;
-
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
@@ -230,12 +225,10 @@ pub struct OpenOptions {
   pub create_new: bool,
   /// Unix only. Ignored on Windows.
   pub mode: Option<u32>,
-  /// Custom flags to set on Unix or Windows.
-  ///
-  /// On Windows this is a u32, but on Unix it's an i32.
-  ///
-  /// Note: only provide flags that make sense for the current operating system.
-  pub custom_flags: Option<CustomFlagsValue>,
+  /// Unix only. Ignored on Windows.
+  pub unix_custom_flags: Option<i32>,
+  /// Windows only. Ignored on Unix.
+  pub windows_custom_flags: Option<u32>,
   /// Windows only. Ignored on Unix.
   pub access_mode: Option<u32>,
   /// Windows only. Ignored on Unix.
@@ -263,12 +256,6 @@ impl OpenOptions {
     }
   }
 
-  // todo: make this an instance method in the next version
-  #[deprecated(note = "use `new_write` instead")]
-  pub fn write() -> Self {
-    Self::new_write()
-  }
-
   pub fn new_write() -> Self {
     Self {
       read: false,
@@ -291,72 +278,6 @@ impl OpenOptions {
       create_new: false,
       ..Default::default()
     }
-  }
-
-  #[inline]
-  pub fn read(&mut self) -> &mut Self {
-    self.read = true;
-    self
-  }
-
-  #[inline]
-  pub fn create(&mut self) -> &mut Self {
-    self.create = true;
-    self
-  }
-
-  #[inline]
-  pub fn truncate(&mut self) -> &mut Self {
-    self.truncate = true;
-    self
-  }
-
-  #[inline]
-  pub fn append(&mut self) -> &mut Self {
-    self.append = true;
-    self
-  }
-
-  #[inline]
-  pub fn create_new(&mut self) -> &mut Self {
-    self.create_new = true;
-    self
-  }
-
-  #[inline]
-  pub fn mode(&mut self, mode: u32) -> &mut Self {
-    self.mode = Some(mode);
-    self
-  }
-
-  #[inline]
-  pub fn custom_flags(&mut self, flags: CustomFlagsValue) -> &mut Self {
-    self.custom_flags = Some(flags);
-    self
-  }
-
-  #[inline]
-  pub fn access_mode(&mut self, value: u32) -> &mut Self {
-    self.access_mode = Some(value);
-    self
-  }
-
-  #[inline]
-  pub fn share_mode(&mut self, value: u32) -> &mut Self {
-    self.share_mode = Some(value);
-    self
-  }
-
-  #[inline]
-  pub fn attributes(&mut self, value: u32) -> &mut Self {
-    self.attributes = Some(value);
-    self
-  }
-
-  #[inline]
-  pub fn security_qos_flags(&mut self, value: u32) -> &mut Self {
-    self.security_qos_flags = Some(value);
-    self
   }
 }
 
@@ -490,18 +411,6 @@ impl CreateDirOptions {
       recursive: true,
       ..Default::default()
     }
-  }
-
-  #[inline]
-  pub fn recursive(&mut self) -> &mut Self {
-    self.recursive = true;
-    self
-  }
-
-  #[inline]
-  pub fn mode(&mut self, mode: u32) -> &mut Self {
-    self.mode = Some(mode);
-    self
   }
 }
 
@@ -1091,9 +1000,9 @@ pub enum FsFileLockMode {
 }
 
 pub trait FsFileLock {
-  fn fs_file_lock(&mut self, mode: FsFileLockMode) -> io::Result<()>;
-  fn fs_file_try_lock(&mut self, mode: FsFileLockMode) -> io::Result<()>;
-  fn fs_file_unlock(&mut self) -> io::Result<()>;
+  fn fs_file_lock(&self, mode: FsFileLockMode) -> io::Result<()>;
+  fn fs_file_try_lock(&self, mode: FsFileLockMode) -> io::Result<()>;
+  fn fs_file_unlock(&self) -> io::Result<()>;
 }
 
 pub trait FsFileMetadata {
@@ -1105,14 +1014,15 @@ pub trait FsFileMetadata {
 }
 
 pub trait FsFileSetLen {
-  fn fs_file_set_len(&mut self, size: u64) -> io::Result<()>;
+  fn fs_file_set_len(&self, size: u64) -> io::Result<()>;
 }
 
 pub trait FsFileSetPermissions {
-  fn fs_file_set_permissions(&mut self, mode: u32) -> io::Result<()>;
+  fn fs_file_set_permissions(&self, mode: u32) -> io::Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FsFileTimes {
   pub accessed: Option<SystemTime>,
   pub modified: Option<SystemTime>,
@@ -1122,28 +1032,18 @@ impl FsFileTimes {
   pub fn new() -> Self {
     Self::default()
   }
-
-  pub fn accessed(&mut self, accessed: SystemTime) -> &mut Self {
-    self.accessed = Some(accessed);
-    self
-  }
-
-  pub fn modified(&mut self, modified: SystemTime) -> &mut Self {
-    self.modified = Some(modified);
-    self
-  }
 }
 
 pub trait FsFileSetTimes {
-  fn fs_file_set_times(&mut self, times: FsFileTimes) -> io::Result<()>;
+  fn fs_file_set_times(&self, times: FsFileTimes) -> io::Result<()>;
 }
 
 pub trait FsFileSyncAll {
-  fn fs_file_sync_all(&mut self) -> io::Result<()>;
+  fn fs_file_sync_all(&self) -> io::Result<()>;
 }
 
 pub trait FsFileSyncData {
-  fn fs_file_sync_data(&mut self) -> io::Result<()>;
+  fn fs_file_sync_data(&self) -> io::Result<()>;
 }
 
 // #### SYSTEM ####
@@ -1238,8 +1138,8 @@ mod tests {
     assert_eq!(modes.len(), 2);
 
     let mut times = FsFileTimes::new();
-    times.accessed(SystemTime::UNIX_EPOCH);
-    times.modified(SystemTime::UNIX_EPOCH);
+    times.accessed = Some(SystemTime::UNIX_EPOCH);
+    times.modified = Some(SystemTime::UNIX_EPOCH);
     let copied_times = times;
     assert_eq!(times, copied_times);
 
@@ -1249,6 +1149,18 @@ mod tests {
     let cloned = vars.clone();
     assert!(!format!("{vars:?}").is_empty());
     assert_eq!(cloned.collect::<Vec<_>>(), vec![("K".into(), "V".into())]);
+  }
+
+  #[cfg(feature = "serde_json")]
+  #[test]
+  fn test_open_options_serde_custom_flags() {
+    let options: OpenOptions = serde_json::from_str(
+      r#"{"read":true,"unixCustomFlags":123,"windowsCustomFlags":456}"#,
+    )
+    .unwrap();
+    assert!(options.read);
+    assert_eq!(options.unix_custom_flags, Some(123));
+    assert_eq!(options.windows_custom_flags, Some(456));
   }
 
   #[test]
