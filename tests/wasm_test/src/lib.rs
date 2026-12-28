@@ -26,7 +26,6 @@ use sys_traits::FsChown;
 use sys_traits::FsCloneFile;
 use sys_traits::FsCopy;
 use sys_traits::FsCreateDir;
-use sys_traits::FsCreateDirAll;
 use sys_traits::FsCreateJunction;
 use sys_traits::FsDirEntry;
 use sys_traits::FsFileIsTerminal;
@@ -51,8 +50,8 @@ use sys_traits::FsRemoveFile;
 use sys_traits::FsSetFileTimes;
 use sys_traits::FsSetPermissions;
 use sys_traits::FsSetSymlinkFileTimes;
+use sys_traits::FsSymlink;
 use sys_traits::FsSymlinkChown;
-use sys_traits::FsSymlinkFile;
 use sys_traits::FsWrite;
 use sys_traits::OpenOptions;
 use sys_traits::SystemRandom;
@@ -107,7 +106,10 @@ fn run() -> std::io::Result<()> {
   let test_dir = sys.env_current_dir()?;
   assert!(test_dir.ends_with("wasm_test"));
 
-  sys.env_set_var("SYS_TRAITS_TEST", "Value");
+  // SAFETY: single-threaded Wasm test runner
+  unsafe {
+    sys.env_set_var("SYS_TRAITS_TEST", "Value");
+  }
   assert_eq!(sys.env_var("SYS_TRAITS_TEST").unwrap(), "Value");
 
   // env_vars_os / env_vars
@@ -126,7 +128,10 @@ fn run() -> std::io::Result<()> {
     );
   }
 
-  sys.env_remove_var("SYS_TRAITS_TEST");
+  // SAFETY: single-threaded Wasm test runner
+  unsafe {
+    sys.env_remove_var("SYS_TRAITS_TEST");
+  }
   assert_eq!(
     sys.env_var("SYS_TRAITS_TEST").err().unwrap(),
     std::env::VarError::NotPresent
@@ -166,12 +171,21 @@ fn run() -> std::io::Result<()> {
 
   sys.fs_symlink_file("file.txt", "link.txt")?;
   assert!(sys.fs_is_symlink_no_err("link.txt"));
+  assert!(sys.fs_exists("link.txt")?);
+  assert!(sys.fs_exists_no_err("link.txt"));
   assert_eq!(sys.fs_read_to_string("link.txt")?, "hello");
   assert_eq!(sys.fs_canonicalize("link.txt")?, temp_dir.join("file.txt"));
   assert_eq!(sys.fs_read_link("link.txt")?, PathBuf::from("file.txt"));
   sys.fs_remove_file("link.txt")?;
   assert!(!sys.fs_exists_no_err("link.txt"));
   assert!(sys.fs_exists_no_err("file.txt"));
+
+  // dangling symlinks do not count as existing
+  sys.fs_symlink_file("missing.txt", "dangling.txt")?;
+  assert!(sys.fs_is_symlink_no_err("dangling.txt"));
+  assert!(!sys.fs_exists("dangling.txt")?);
+  assert!(!sys.fs_exists_no_err("dangling.txt"));
+  sys.fs_remove_file("dangling.txt")?;
 
   // seems like this does a symlink on linux
   sys.fs_create_dir_all("junction_dest")?;

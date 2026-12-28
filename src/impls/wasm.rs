@@ -251,7 +251,7 @@ impl EnvVars for RealSys {
 }
 
 impl BaseEnvRemoveVar for RealSys {
-  fn base_env_remove_var(&self, key: &OsStr) {
+  unsafe fn base_env_remove_var(&self, key: &OsStr) {
     let key = key.to_str().unwrap();
     let js_key = JsValue::from_str(key);
     NODE_PROCESS_ENV.with(|env| {
@@ -261,7 +261,7 @@ impl BaseEnvRemoveVar for RealSys {
 }
 
 impl BaseEnvSetVar for RealSys {
-  fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
+  unsafe fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
     let key = key.to_str().unwrap();
     let value = value.to_str().unwrap();
     NODE_PROCESS_ENV.with(|env_obj| {
@@ -393,9 +393,8 @@ impl BaseFsSymlinkChown for RealSys {
 
 impl BaseFsCopy for RealSys {
   #[inline]
-  fn base_fs_copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+  fn base_fs_copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
     node_copy_file_sync(&wasm_path_to_str(from), &wasm_path_to_str(to))
-      .map(|()| 0) // this is fine, nobody uses this return value
       .map_err(js_value_to_io_error)
   }
 }
@@ -1025,7 +1024,7 @@ impl BaseFsSetPermissions for RealSys {
   }
 }
 
-impl BaseFsSymlinkDir for RealSys {
+impl BaseFsSymlink for RealSys {
   fn base_fs_symlink_dir(
     &self,
     original: &Path,
@@ -1033,9 +1032,7 @@ impl BaseFsSymlinkDir for RealSys {
   ) -> std::io::Result<()> {
     node_symlink_sync_with_type(original, link, "dir")
   }
-}
 
-impl BaseFsSymlinkFile for RealSys {
   fn base_fs_symlink_file(
     &self,
     original: &Path,

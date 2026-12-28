@@ -47,8 +47,8 @@ impl EnvVars for RealSys {
 
 impl BaseEnvRemoveVar for RealSys {
   #[inline]
-  fn base_env_remove_var(&self, key: &OsStr) {
-    // SAFETY: callers must ensure no concurrent env reads on Unix
+  unsafe fn base_env_remove_var(&self, key: &OsStr) {
+    // SAFETY: caller upholds `BaseEnvRemoveVar::base_env_remove_var` contract
     unsafe {
       env::remove_var(key);
     }
@@ -57,8 +57,8 @@ impl BaseEnvRemoveVar for RealSys {
 
 impl BaseEnvSetVar for RealSys {
   #[inline]
-  fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
-    // SAFETY: callers must ensure no concurrent env reads on Unix
+  unsafe fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
+    // SAFETY: caller upholds `BaseEnvSetVar::base_env_set_var` contract
     unsafe {
       env::set_var(key, value);
     }
@@ -337,8 +337,8 @@ impl BaseFsCloneFile for RealSys {
 
 impl BaseFsCopy for RealSys {
   #[inline]
-  fn base_fs_copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-    fs::copy(from, to)
+  fn base_fs_copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::copy(from, to).map(|_| ())
   }
 }
 
@@ -520,41 +520,24 @@ impl BaseFsMetadata for RealSys {
     fs::symlink_metadata(path).map(RealFsMetadata)
   }
 
-  #[cfg(any(unix, windows))]
+  #[inline]
+  fn base_fs_exists(&self, path: &Path) -> Result<bool> {
+    fs::exists(path)
+  }
+
+  #[cfg(unix)]
   #[inline]
   fn base_fs_exists_no_err(&self, path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-      use libc::F_OK;
-      use libc::access;
-      use std::os::unix::ffi::OsStrExt;
+    use libc::F_OK;
+    use libc::access;
+    use std::os::unix::ffi::OsStrExt;
 
-      let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes())
-      else {
-        return false;
-      };
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+      return false;
+    };
 
-      // Safety: `access` is a system call and we ensure `c_path` is a valid C string.
-      unsafe { access(c_path.as_ptr(), F_OK) == 0 }
-    }
-
-    #[cfg(windows)]
-    {
-      use std::os::windows::ffi::OsStrExt;
-      use windows_sys::Win32::Storage::FileSystem::GetFileAttributesW;
-      use windows_sys::Win32::Storage::FileSystem::INVALID_FILE_ATTRIBUTES;
-
-      let wide_path: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-      // Safety: `GetFileAttributesW` is a Windows API call, and `wide_path` is null-terminated.
-      unsafe {
-        GetFileAttributesW(wide_path.as_ptr()) != INVALID_FILE_ATTRIBUTES
-      }
-    }
+    // Safety: `access` is a system call and we ensure `c_path` is a valid C string.
+    unsafe { access(c_path.as_ptr(), F_OK) == 0 }
   }
 }
 
@@ -777,7 +760,7 @@ impl BaseFsSetPermissions for RealSys {
   }
 }
 
-impl BaseFsSymlinkDir for RealSys {
+impl BaseFsSymlink for RealSys {
   fn base_fs_symlink_dir(
     &self,
     original: &Path,
@@ -800,9 +783,7 @@ impl BaseFsSymlinkDir for RealSys {
       ))
     }
   }
-}
 
-impl BaseFsSymlinkFile for RealSys {
   fn base_fs_symlink_file(
     &self,
     original: &Path,
@@ -1169,6 +1150,22 @@ mod test {
   fn test_exists_no_err() {
     assert!(RealSys.fs_exists_no_err("Cargo.toml"));
     assert!(!RealSys.fs_exists_no_err("Cargo2.toml"));
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("target.txt");
+    RealSys.fs_write(&target, "data").unwrap();
+    let valid_link = temp_dir.path().join("valid_link");
+    let dangling_link = temp_dir.path().join("dangling_link");
+    if RealSys.fs_symlink_file(&target, &valid_link).is_ok() {
+      assert!(RealSys.fs_exists(&valid_link).unwrap());
+      assert!(RealSys.fs_exists_no_err(&valid_link));
+      RealSys
+        .fs_symlink_file(temp_dir.path().join("missing.txt"), &dangling_link)
+        .unwrap();
+      assert!(!RealSys.fs_exists(&dangling_link).unwrap());
+      assert!(!RealSys.fs_exists_no_err(&dangling_link));
+      assert!(RealSys.fs_is_symlink(&dangling_link).unwrap());
+    }
   }
 
   #[test]
