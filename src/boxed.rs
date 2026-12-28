@@ -293,7 +293,7 @@ impl<T: BaseFsMetadata + 'static> FsMetadataBoxed for T {
   }
 }
 
-// == FsReadDirBoxed ==
+// == BoxedFsDirEntry ==
 
 #[derive(Debug)]
 struct MappedMetadataFsDirEntry<T: FsDirEntry + 'static>(T);

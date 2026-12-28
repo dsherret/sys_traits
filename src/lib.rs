@@ -71,19 +71,16 @@ pub trait EnvVar: BaseEnvVar {
 
   /// Helper to get a path from an environment variable.
   fn env_var_path(&self, key: impl AsRef<OsStr>) -> Option<PathBuf> {
-    self
-      .env_var_os(key)
-      .and_then(|h| if h.is_empty() { None } else { Some(h) })
-      .map(|value| {
-        #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
-        {
-          impls::wasm_string_to_path(value.to_string_lossy().to_string())
-        }
-        #[cfg(any(not(target_arch = "wasm32"), not(feature = "wasm")))]
-        {
-          PathBuf::from(value)
-        }
-      })
+    self.env_var_os(key).filter(|h| !h.is_empty()).map(|value| {
+      #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+      {
+        impls::wasm_string_to_path(value.to_string_lossy().to_string())
+      }
+      #[cfg(any(not(target_arch = "wasm32"), not(feature = "wasm")))]
+      {
+        PathBuf::from(value)
+      }
+    })
   }
 }
 
@@ -101,6 +98,7 @@ pub trait EnvVars {
   }
 }
 
+#[derive(Debug, Clone)]
 pub struct EnvVarsStrings<I>(I);
 
 impl<I: Iterator<Item = (OsString, OsString)>> Iterator for EnvVarsStrings<I> {
@@ -189,7 +187,7 @@ type CustomFlagsValue = u32;
 #[cfg(not(windows))]
 type CustomFlagsValue = i32;
 
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 #[non_exhaustive] // so we can add properties without breaking people
@@ -442,7 +440,7 @@ impl<T: BaseFsCopy> FsCopy for T {}
 
 // == FsCreateDir ==
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 #[non_exhaustive] // so we can add properties without breaking people
@@ -782,39 +780,14 @@ pub trait FsRead: BaseFsRead {
     &self,
     path: impl AsRef<Path>,
   ) -> io::Result<Cow<'static, str>> {
-    let bytes = self.fs_read(path)?;
-    match bytes {
-      Cow::Borrowed(bytes) => str::from_utf8(bytes)
-        .map(Cow::Borrowed)
-        .map_err(|e| e.to_string()),
-      Cow::Owned(bytes) => String::from_utf8(bytes)
-        .map(Cow::Owned)
-        .map_err(|e| e.to_string()),
-    }
-    .map_err(|error_text| Error::new(ErrorKind::InvalidData, error_text))
+    bytes_to_string(self.fs_read(path)?)
   }
 
   fn fs_read_to_string_lossy(
     &self,
     path: impl AsRef<Path>,
   ) -> io::Result<Cow<'static, str>> {
-    // Like String::from_utf8_lossy but operates on owned values
-    #[inline(always)]
-    fn string_from_utf8_lossy(buf: Vec<u8>) -> String {
-      match String::from_utf8_lossy(&buf) {
-        // buf contained non-utf8 chars than have been patched
-        Cow::Owned(s) => s,
-        // SAFETY: if Borrowed then the buf only contains utf8 chars,
-        // we do this instead of .into_owned() to avoid copying the input buf
-        Cow::Borrowed(_) => unsafe { String::from_utf8_unchecked(buf) },
-      }
-    }
-
-    let bytes = self.fs_read(path)?;
-    match bytes {
-      Cow::Borrowed(bytes) => Ok(String::from_utf8_lossy(bytes)),
-      Cow::Owned(bytes) => Ok(Cow::Owned(string_from_utf8_lossy(bytes))),
-    }
+    Ok(bytes_to_string_lossy(self.fs_read(path)?))
   }
 }
 
@@ -1091,6 +1064,7 @@ pub trait FsFileIsTerminal {
   fn fs_file_is_terminal(&self) -> bool;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FsFileLockMode {
   Shared,
   Exclusive,
@@ -1118,7 +1092,7 @@ pub trait FsFileSetPermissions {
   fn fs_file_set_permissions(&mut self, mode: u32) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FsFileTimes {
   pub accessed: Option<SystemTime>,
   pub modified: Option<SystemTime>,
@@ -1134,8 +1108,8 @@ impl FsFileTimes {
     self
   }
 
-  pub fn modified(&mut self, accessed: SystemTime) -> &mut Self {
-    self.modified = Some(accessed);
+  pub fn modified(&mut self, modified: SystemTime) -> &mut Self {
+    self.modified = Some(modified);
     self
   }
 }
@@ -1186,4 +1160,95 @@ pub trait ProcessExit {
 
 pub trait ThreadSleep {
   fn thread_sleep(&self, duration: std::time::Duration);
+}
+
+pub(crate) fn bytes_to_string(
+  bytes: Cow<'static, [u8]>,
+) -> io::Result<Cow<'static, str>> {
+  match bytes {
+    Cow::Borrowed(bytes) => str::from_utf8(bytes)
+      .map(Cow::Borrowed)
+      .map_err(|e| e.to_string()),
+    Cow::Owned(bytes) => String::from_utf8(bytes)
+      .map(Cow::Owned)
+      .map_err(|e| e.to_string()),
+  }
+  .map_err(|error_text| Error::new(ErrorKind::InvalidData, error_text))
+}
+
+pub(crate) fn bytes_to_string_lossy(
+  bytes: Cow<'static, [u8]>,
+) -> Cow<'static, str> {
+  // Like String::from_utf8_lossy but operates on owned values
+  #[inline(always)]
+  fn string_from_utf8_lossy(buf: Vec<u8>) -> String {
+    match String::from_utf8_lossy(&buf) {
+      // buf contained non-utf8 chars than have been patched
+      Cow::Owned(s) => s,
+      // SAFETY: if Borrowed then the buf only contains utf8 chars,
+      // we do this instead of .into_owned() to avoid copying the input buf
+      Cow::Borrowed(_) => unsafe { String::from_utf8_unchecked(buf) },
+    }
+  }
+
+  match bytes {
+    Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
+    Cow::Owned(bytes) => Cow::Owned(string_from_utf8_lossy(bytes)),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::HashSet;
+
+  use super::*;
+
+  #[test]
+  fn test_derived_traits_on_public_option_types() {
+    assert_eq!(OpenOptions::new(), OpenOptions::default());
+    assert_eq!(CreateDirOptions::new(), CreateDirOptions::default());
+    assert_eq!(FsFileLockMode::Shared, FsFileLockMode::Shared);
+    assert_ne!(FsFileLockMode::Shared, FsFileLockMode::Exclusive);
+    let mode = FsFileLockMode::Exclusive;
+    let copied = mode;
+    assert_eq!(format!("{copied:?}"), "Exclusive");
+    let mut modes = HashSet::new();
+    modes.insert(FsFileLockMode::Shared);
+    modes.insert(FsFileLockMode::Exclusive);
+    assert_eq!(modes.len(), 2);
+
+    let mut times = FsFileTimes::new();
+    times.accessed(SystemTime::UNIX_EPOCH);
+    times.modified(SystemTime::UNIX_EPOCH);
+    let copied_times = times;
+    assert_eq!(times, copied_times);
+
+    let vars = EnvVarsStrings(
+      vec![(OsString::from("K"), OsString::from("V"))].into_iter(),
+    );
+    let cloned = vars.clone();
+    assert!(!format!("{vars:?}").is_empty());
+    assert_eq!(cloned.collect::<Vec<_>>(), vec![("K".into(), "V".into())]);
+  }
+
+  #[test]
+  fn test_env_var_path_filters_empty_values() {
+    struct FakeEnv;
+    impl BaseEnvVar for FakeEnv {
+      fn base_env_var_os(&self, key: &OsStr) -> Option<OsString> {
+        match key.to_str()? {
+          "EMPTY" => Some(OsString::new()),
+          "SET" => Some(OsString::from("/some/path")),
+          _ => None,
+        }
+      }
+    }
+
+    assert_eq!(FakeEnv.env_var_path("EMPTY"), None);
+    assert_eq!(FakeEnv.env_var_path("MISSING"), None);
+    assert_eq!(
+      FakeEnv.env_var_path("SET"),
+      Some(PathBuf::from("/some/path"))
+    );
+  }
 }
