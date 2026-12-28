@@ -6,6 +6,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use super::js_f64_to_u64;
 use super::wasm_path_to_str;
 use super::wasm_string_to_path;
 use super::RealSys;
@@ -482,7 +483,7 @@ impl FsMetadataValue for WasmMetadata {
     else {
       return 0;
     };
-    m.as_f64().unwrap_or(0.0) as u64
+    m.as_f64().and_then(js_f64_to_u64).unwrap_or(0)
   }
 
   fn accessed(&self) -> Result<SystemTime> {
@@ -654,17 +655,12 @@ fn parse_u64_prop(value: &JsValue, prop: &'static str) -> Result<u64> {
   let m = get_prop(value, prop)?;
   if let Some(bigint) = m.dyn_ref::<js_sys::BigInt>() {
     if let Some(bigint_f64) = bigint.as_f64() {
-      if bigint_f64 >= 0.0
-        && bigint_f64 <= u64::MAX as f64
-        && bigint_f64.fract() == 0.0
-      {
-        Ok(bigint_f64 as u64)
-      } else {
-        Err(Error::new(
+      js_f64_to_u64(bigint_f64).ok_or_else(|| {
+        Error::new(
           ErrorKind::Other,
           format!("{} is out of range for u64", prop),
-        ))
-      }
+        )
+      })
     } else {
       Err(Error::new(
         ErrorKind::Other,
@@ -672,14 +668,12 @@ fn parse_u64_prop(value: &JsValue, prop: &'static str) -> Result<u64> {
       ))
     }
   } else if let Some(num) = m.as_f64() {
-    if num >= 0.0 && num.fract() == 0.0 && num <= u64::MAX as f64 {
-      Ok(num as u64)
-    } else {
-      Err(Error::new(
+    js_f64_to_u64(num).ok_or_else(|| {
+      Error::new(
         ErrorKind::Other,
         format!("{} is out of range for u64", prop),
-      ))
-    }
+      )
+    })
   } else if m.is_null() {
     Err(Error::new(
       ErrorKind::Unsupported,
@@ -1308,10 +1302,8 @@ fn fstat_size(fd: i32) -> Result<u64> {
     .map_err(js_value_to_io_error)?
     .as_f64()
     .ok_or_else(|| Error::new(ErrorKind::Other, "Invalid file size"))?;
-  if !size.is_finite() || size < 0.0 || size >= (1u128 << 64) as f64 {
-    return Err(Error::new(ErrorKind::InvalidData, "File size out of range"));
-  }
-  Ok(size as u64)
+  js_f64_to_u64(size)
+    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "File size out of range"))
 }
 
 // ==== System ====
