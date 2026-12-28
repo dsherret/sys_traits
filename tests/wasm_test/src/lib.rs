@@ -365,6 +365,8 @@ fn run() -> std::io::Result<()> {
       .fs_read_dir_boxed(Path::new("."))?
       .collect::<std::io::Result<_>>()?;
     assert!(!boxed_entries.is_empty());
+    assert!(!format!("{:?}", boxed_entries[0]).is_empty());
+    let _ = boxed_entries[0].metadata()?.file_type();
 
     let err = sys
       .with_paths_in_errors()

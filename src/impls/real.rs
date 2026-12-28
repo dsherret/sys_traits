@@ -1282,6 +1282,37 @@ mod test {
     assert!(real_home_dir_with_env(dyn_env).is_some());
   }
 
+  #[cfg(any(target_os = "windows", unix))]
+  #[test]
+  fn test_real_cache_dir_with_unsized_env() {
+    struct FakeEnv;
+    impl BaseEnvVar for FakeEnv {
+      fn base_env_var_os(&self, _key: &OsStr) -> Option<OsString> {
+        None
+      }
+    }
+    impl EnvHomeDir for FakeEnv {
+      fn env_home_dir(&self) -> Option<PathBuf> {
+        Some(PathBuf::from("/home/test"))
+      }
+    }
+    trait BaseCacheEnv: BaseEnvVar + EnvHomeDir {}
+    impl<T: BaseEnvVar + EnvHomeDir + ?Sized> BaseCacheEnv for T {}
+
+    let dyn_env: &dyn BaseCacheEnv = &FakeEnv;
+    let cache_dir = real_cache_dir_with_env(dyn_env);
+    assert!(cache_dir.is_some());
+    #[cfg(unix)]
+    {
+      let expected = if cfg!(target_os = "macos") {
+        PathBuf::from("/home/test/Library/Caches")
+      } else {
+        PathBuf::from("/home/test/.cache")
+      };
+      assert_eq!(cache_dir, Some(expected));
+    }
+  }
+
   #[test]
   fn test_file_set_permissions() {
     let temp_dir = tempfile::tempdir().unwrap();

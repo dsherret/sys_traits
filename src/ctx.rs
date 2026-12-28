@@ -1526,6 +1526,31 @@ mod tests {
       op_err.kind(),
       &OperationErrorKind::WithPath(PathBuf::from("/missing"))
     );
+
+    let open_sys: &dyn FsOpenBoxed = &sys;
+    let mut file = open_sys
+      .with_paths_in_errors()
+      .fs_open_boxed("/dir/file.txt", &OpenOptions::new_read())
+      .unwrap();
+    let mut buf = String::new();
+    file.read_to_string(&mut buf).unwrap();
+    assert_eq!(buf, "hello");
+    assert!(!format!("{file:?}").is_empty());
+
+    let err = open_sys
+      .with_paths_in_errors()
+      .fs_open_boxed("/missing", &OpenOptions::new_read())
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(op_err.operation(), "open");
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath(PathBuf::from("/missing"))
+    );
   }
 
   #[test]
