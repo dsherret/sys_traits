@@ -8,6 +8,7 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -19,14 +20,15 @@ jobs:
       - name: Publish sys_traits_macros (if unpublished)
         run: |
           set -euo pipefail
-          macros_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sys_traits_macros") | .version')
-          index=$(curl -fsSL https://index.crates.io/sy/s_/sys_traits_macros)
+          macros_version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "sys_traits_macros") | .version')
+          test -n "$macros_version"
+          index=$(curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 https://index.crates.io/sy/s_/sys_traits_macros)
           if echo "$index" | jq -e --arg v "$macros_version" -s 'any(.[]; .vers == $v)' >/dev/null; then
             echo "sys_traits_macros $macros_version is already published"
           else
             cargo publish -p sys_traits_macros
             for _ in $(seq 1 45); do
-              if curl -fsSL https://index.crates.io/sy/s_/sys_traits_macros | jq -e --arg v "$macros_version" -s 'any(.[]; .vers == $v)' >/dev/null; then
+              if curl -fsSL --connect-timeout 10 --max-time 30 https://index.crates.io/sy/s_/sys_traits_macros | jq -e --arg v "$macros_version" -s 'any(.[]; .vers == $v)' >/dev/null; then
                 exit 0
               fi
               sleep 2
