@@ -229,6 +229,84 @@ fn run() -> std::io::Result<()> {
     assert_eq!(file.write(b"!")?, 1);
     assert_eq!(file.seek(std::io::SeekFrom::Start(0))?, 0);
     assert_eq!(file.write(b"H")?, 1);
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::Current(-100))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(
+      file.seek(std::io::SeekFrom::End(-1000)).unwrap_err().kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(
+      file
+        .seek(std::io::SeekFrom::Start(u64::MAX))
+        .unwrap_err()
+        .kind(),
+      ErrorKind::InvalidInput
+    );
+    assert_eq!(
+      file.fs_file_set_len(u64::MAX).unwrap_err().kind(),
+      ErrorKind::InvalidInput
+    );
+  }
+
+  // open with write + truncate + no create truncates existing and fails on missing
+  {
+    let mut opts = OpenOptions::new();
+    opts.write = true;
+    opts.truncate = true;
+    assert_eq!(
+      sys.fs_open("missing_trunc.txt", &opts).unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
+    sys.fs_write("trunc_existing.txt", "before")?;
+    let mut file = sys.fs_open("trunc_existing.txt", &opts)?;
+    file.write_all(b"ok")?;
+    drop(file);
+    assert_eq!(sys.fs_read_to_string("trunc_existing.txt")?, "ok");
+    sys.fs_remove_file("trunc_existing.txt")?;
+  }
+
+  // open with write + create + no truncate creates if missing and preserves if existing
+  {
+    let mut opts = OpenOptions::new();
+    opts.read = true;
+    opts.write = true;
+    opts.create = true;
+    let mut file = sys.fs_open("create_no_trunc.txt", &opts)?;
+    file.write_all(b"initial")?;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    assert_eq!(text, "initial");
+    drop(file);
+
+    // reopening without truncate keeps existing content
+    let mut file = sys.fs_open("create_no_trunc.txt", &opts)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    assert_eq!(text, "initial");
+    drop(file);
+    sys.fs_remove_file("create_no_trunc.txt")?;
+  }
+
+  // read + append starts reads at 0 and writes at EOF
+  {
+    sys.fs_write("read_append.txt", "start")?;
+    let mut opts = OpenOptions::new_append();
+    opts.read = true;
+    let mut file = sys.fs_open("read_append.txt", &opts)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    assert_eq!(text, "start");
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(b"_end")?;
+    drop(file);
+    assert_eq!(sys.fs_read_to_string("read_append.txt")?, "start_end");
+    sys.fs_remove_file("read_append.txt")?;
   }
 
   assert_eq!(sys.fs_read_to_string("file.txt")?, "Hello there!");
@@ -260,6 +338,19 @@ fn run() -> std::io::Result<()> {
   assert_eq!(entries[0].metadata().unwrap().file_type(), FileType::File);
   assert_eq!(entries[1].file_name().to_string_lossy(), "sub");
   assert_eq!(entries[1].file_type().unwrap(), FileType::Dir);
+
+  // dir entry metadata does not follow symlinks
+  {
+    sys.fs_symlink_file("file.txt", "dir_entry_link.txt")?;
+    let entries = sys.fs_read_dir(".")?;
+    let link_entry = entries
+      .into_iter()
+      .map(|e| e.unwrap())
+      .find(|e| e.file_name().to_string_lossy() == "dir_entry_link.txt")
+      .unwrap();
+    assert_eq!(link_entry.metadata()?.file_type(), FileType::Symlink);
+    sys.fs_remove_file("dir_entry_link.txt")?;
+  }
 
   // try writing and reading hard links
   sys.fs_hard_link("file.txt", "hardlink.txt")?;

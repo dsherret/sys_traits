@@ -111,9 +111,7 @@ pub fn wasm_path_to_str(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
   #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
   {
     if wasm::is_windows() {
-      let path = path.to_string_lossy();
-      let path = path.strip_prefix('/').unwrap_or(&path);
-      std::borrow::Cow::Owned(path.replace("/", "\\"))
+      windows_wasm_path_to_str(path)
     } else {
       path.to_string_lossy()
     }
@@ -124,25 +122,33 @@ pub fn wasm_path_to_str(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
   }
 }
 
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm")))]
+fn windows_wasm_path_to_str(
+  path: &std::path::Path,
+) -> std::borrow::Cow<'_, str> {
+  let path = path.to_string_lossy();
+  if let Some(stripped) = path.strip_prefix('/') {
+    if is_windows_absolute_path(stripped) {
+      return std::borrow::Cow::Owned(stripped.replace('/', "\\"));
+    }
+    let bytes = stripped.as_bytes();
+    // Path::parent() on "/C:/dir" yields "/C:" in Unix-style Wasm paths
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+      return std::borrow::Cow::Owned(format!("{stripped}\\"));
+    }
+  }
+  std::borrow::Cow::Owned(path.replace('/', "\\"))
+}
+
 /// Gets if the path is a Windows absolute path (ex. `C:\dir`), which
 /// Rust doesn't consider absolute in Wasm because it uses Unix-style paths.
-#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm")))]
 pub(super) fn is_windows_absolute_path(path: &str) -> bool {
-  let mut chars = path.chars();
-  let Some(first_char) = chars.next() else {
-    return false;
-  };
-  if !first_char.is_alphabetic() {
-    return false;
-  }
-  let Some(second_char) = chars.next() else {
-    return false;
-  };
-  if second_char != ':' {
-    return false;
-  }
-  let third_char = chars.next();
-  third_char == Some('\\') || third_char == Some('/')
+  let bytes = path.as_bytes();
+  bytes.len() >= 3
+    && bytes[0].is_ascii_alphabetic()
+    && bytes[1] == b':'
+    && matches!(bytes[2], b'\\' | b'/')
 }
 
 #[cfg(any(not(windows), not(feature = "strip_unc")))]
@@ -188,6 +194,54 @@ pub(super) fn strip_unc_prefix(path: PathBuf) -> PathBuf {
       }
     }
     _ => path,
+  }
+}
+
+#[cfg(test)]
+mod wasm_path_tests {
+  use std::path::Path;
+
+  use super::is_windows_absolute_path;
+  use super::windows_wasm_path_to_str;
+
+  #[test]
+  fn test_is_windows_absolute_path() {
+    assert!(is_windows_absolute_path(r"C:\dir"));
+    assert!(is_windows_absolute_path("c:/dir"));
+    assert!(is_windows_absolute_path("Z:\\"));
+    assert!(!is_windows_absolute_path("C:"));
+    assert!(!is_windows_absolute_path("C:dir"));
+    assert!(!is_windows_absolute_path("/C:/dir"));
+    assert!(!is_windows_absolute_path("1:\\dir"));
+    assert!(!is_windows_absolute_path("é:\\dir"));
+    assert!(!is_windows_absolute_path(""));
+  }
+
+  #[test]
+  fn test_windows_wasm_path_to_str() {
+    assert_eq!(
+      windows_wasm_path_to_str(Path::new("/C:/Users/test")),
+      r"C:\Users\test"
+    );
+    assert_eq!(windows_wasm_path_to_str(Path::new("/C:/")), r"C:\");
+    assert_eq!(windows_wasm_path_to_str(Path::new("/C:")), r"C:\");
+    assert_eq!(windows_wasm_path_to_str(Path::new("/")), r"\");
+    assert_eq!(
+      windows_wasm_path_to_str(Path::new("//server/share/file.txt")),
+      r"\\server\share\file.txt"
+    );
+    assert_eq!(
+      windows_wasm_path_to_str(Path::new("/root_relative/file.txt")),
+      r"\root_relative\file.txt"
+    );
+    assert_eq!(
+      windows_wasm_path_to_str(Path::new("sub/file.txt")),
+      r"sub\file.txt"
+    );
+    assert_eq!(
+      windows_wasm_path_to_str(Path::new(r"C:\raw\file.txt")),
+      r"C:\raw\file.txt"
+    );
   }
 }
 
