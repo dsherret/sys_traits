@@ -44,9 +44,26 @@ pub trait WriteRandomDataSys: FsWrite + SystemRandom
 
 Comes with two implementations that implement all the traits.
 
-- `sys_traits::impls::RealSys` - A real implementation of the current system.
-  - Works with Wasm in Deno and Node.js.
-- `sys_traits::impls::InMemorySys` - An in-memory system useful for testing.
+- `sys_traits::impls::RealSys` - A real implementation of the current system
+  (requires the `real` feature).
+  - Works with Wasm in Deno and Node.js (requires the `wasm` feature).
+- `sys_traits::impls::InMemorySys` - An in-memory system useful for testing
+  (requires the `memory` feature).
+
+## Features
+
+No features are enabled by default.
+
+- `real` - Enables `RealSys` and its native platform dependencies.
+- `memory` - Enables `InMemorySys`.
+- `wasm` - Enables the `RealSys` Wasm implementation for Deno and Node.js
+  (enables `real`).
+- `strip_unc` - Strips Windows verbatim UNC prefixes (`\\?\`) from canonicalized
+  paths in `RealSys`.
+- `serde` - Derives `serde::Deserialize` on `OpenOptions` and
+  `CreateDirOptions`.
+- `serde_json` - Enables `InMemorySys::fs_insert_json` when `memory` is also
+  enabled (enables `serde`).
 
 ## Instance-scoped current directory
 

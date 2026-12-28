@@ -75,7 +75,7 @@ pub type RealFsDirEntry = real::RealFsDirEntry;
 /// running on Windows. This is not perfect, but will make things work in
 /// 99% of scenarios, which is better than not working at all.
 ///
-/// See and upvote: https://github.com/rust-lang/rust/issues/66621#issuecomment-2561279536
+/// See and upvote: <https://github.com/rust-lang/rust/issues/66621#issuecomment-2561279536>
 #[cfg(feature = "real")]
 pub fn wasm_string_to_path(path: String) -> PathBuf {
   #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
