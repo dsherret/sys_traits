@@ -6,6 +6,9 @@ license = "MIT"
 repository = "https://github.com/dsherret/sys_traits"
 description = "Trait per function for system related functionality."
 exclude = [
+  "/.github",
+  "/.gitignore",
+  "/.rustfmt.toml",
   "/deno.json",
   "/dprint.json",
   "/rust-toolchain.toml",

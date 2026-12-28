@@ -654,19 +654,12 @@ fn parse_u64_prop(value: &JsValue, prop: &'static str) -> Result<u64> {
   }
   let m = get_prop(value, prop)?;
   if let Some(bigint) = m.dyn_ref::<js_sys::BigInt>() {
-    if let Some(bigint_f64) = bigint.as_f64() {
-      js_f64_to_u64(bigint_f64).ok_or_else(|| {
-        Error::new(
-          ErrorKind::Other,
-          format!("{} is out of range for u64", prop),
-        )
-      })
-    } else {
-      Err(Error::new(
+    u64::try_from(bigint.clone()).map_err(|_| {
+      Error::new(
         ErrorKind::Other,
-        format!("{} is not a valid u64", prop),
-      ))
-    }
+        format!("{} is out of range for u64", prop),
+      )
+    })
   } else if let Some(num) = m.as_f64() {
     js_f64_to_u64(num).ok_or_else(|| {
       Error::new(
