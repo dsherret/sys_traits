@@ -151,6 +151,21 @@ pub(super) fn is_windows_absolute_path(path: &str) -> bool {
     && matches!(bytes[2], b'\\' | b'/')
 }
 
+/// Converts a finite, non-negative integral JS `f64` strictly below `2^64`
+/// to `u64`.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm")))]
+pub(super) fn js_f64_to_u64(num: f64) -> Option<u64> {
+  if num.is_finite()
+    && num >= 0.0
+    && num.fract() == 0.0
+    && num < (1u128 << 64) as f64
+  {
+    Some(num as u64)
+  } else {
+    None
+  }
+}
+
 #[cfg(any(not(windows), not(feature = "strip_unc")))]
 #[inline]
 #[allow(dead_code)]
@@ -242,6 +257,35 @@ mod wasm_path_tests {
       windows_wasm_path_to_str(Path::new(r"C:\raw\file.txt")),
       r"C:\raw\file.txt"
     );
+  }
+}
+
+#[cfg(test)]
+mod wasm_number_tests {
+  use super::js_f64_to_u64;
+
+  #[test]
+  fn test_js_f64_to_u64() {
+    assert_eq!(js_f64_to_u64(0.0), Some(0));
+    assert_eq!(js_f64_to_u64(-0.0), Some(0));
+    assert_eq!(js_f64_to_u64(42.0), Some(42));
+    assert_eq!(
+      js_f64_to_u64(((1u64 << 53) - 1) as f64),
+      Some((1u64 << 53) - 1)
+    );
+    // largest f64 strictly less than 2^64 is 2^64 - 2048
+    assert_eq!(
+      js_f64_to_u64((u64::MAX - 2047) as f64),
+      Some(u64::MAX - 2047)
+    );
+    // u64::MAX rounds up to 2^64 in IEEE 754 f64
+    assert_eq!(js_f64_to_u64(u64::MAX as f64), None);
+    assert_eq!(js_f64_to_u64((1u128 << 64) as f64), None);
+    assert_eq!(js_f64_to_u64(-1.0), None);
+    assert_eq!(js_f64_to_u64(1.5), None);
+    assert_eq!(js_f64_to_u64(f64::NAN), None);
+    assert_eq!(js_f64_to_u64(f64::INFINITY), None);
+    assert_eq!(js_f64_to_u64(f64::NEG_INFINITY), None);
   }
 }
 
