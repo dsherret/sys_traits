@@ -117,13 +117,26 @@ impl<I: Iterator<Item = (OsString, OsString)>> Iterator for EnvVarsStrings<I> {
 // == EnvRemoveVar ==
 
 pub trait BaseEnvRemoveVar {
+  /// # Safety
+  ///
+  /// Implementations backed by the real process environment (such as `RealSys`)
+  /// call `std::env::remove_var`, which is unsafe in multithreaded programs on
+  /// Unix. See [`std::env::remove_var`] for safety requirements.
   #[doc(hidden)]
-  fn base_env_remove_var(&self, key: &OsStr);
+  unsafe fn base_env_remove_var(&self, key: &OsStr);
 }
 
 pub trait EnvRemoveVar: BaseEnvRemoveVar {
-  fn env_remove_var(&self, key: impl AsRef<OsStr>) {
-    self.base_env_remove_var(key.as_ref())
+  /// # Safety
+  ///
+  /// Implementations backed by the real process environment (such as `RealSys`)
+  /// call `std::env::remove_var`, which is unsafe in multithreaded programs on
+  /// Unix. See [`std::env::remove_var`] for safety requirements.
+  unsafe fn env_remove_var(&self, key: impl AsRef<OsStr>) {
+    // SAFETY: caller upholds `EnvRemoveVar::env_remove_var` safety contract
+    unsafe {
+      self.base_env_remove_var(key.as_ref());
+    }
   }
 }
 
@@ -132,13 +145,30 @@ impl<T: BaseEnvRemoveVar> EnvRemoveVar for T {}
 // == EnvSetVar ==
 
 pub trait BaseEnvSetVar {
+  /// # Safety
+  ///
+  /// Implementations backed by the real process environment (such as `RealSys`)
+  /// call `std::env::set_var`, which is unsafe in multithreaded programs on
+  /// Unix. See [`std::env::set_var`] for safety requirements.
   #[doc(hidden)]
-  fn base_env_set_var(&self, key: &OsStr, value: &OsStr);
+  unsafe fn base_env_set_var(&self, key: &OsStr, value: &OsStr);
 }
 
 pub trait EnvSetVar: BaseEnvSetVar {
-  fn env_set_var(&self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
-    self.base_env_set_var(key.as_ref(), value.as_ref())
+  /// # Safety
+  ///
+  /// Implementations backed by the real process environment (such as `RealSys`)
+  /// call `std::env::set_var`, which is unsafe in multithreaded programs on
+  /// Unix. See [`std::env::set_var`] for safety requirements.
+  unsafe fn env_set_var(
+    &self,
+    key: impl AsRef<OsStr>,
+    value: impl AsRef<OsStr>,
+  ) {
+    // SAFETY: caller upholds `EnvSetVar::env_set_var` safety contract
+    unsafe {
+      self.base_env_set_var(key.as_ref(), value.as_ref());
+    }
   }
 }
 
@@ -422,7 +452,7 @@ impl<T: BaseFsCloneFile> FsCloneFile for T {}
 
 pub trait BaseFsCopy {
   #[doc(hidden)]
-  fn base_fs_copy(&self, from: &Path, to: &Path) -> io::Result<u64>;
+  fn base_fs_copy(&self, from: &Path, to: &Path) -> io::Result<()>;
 }
 
 pub trait FsCopy: BaseFsCopy {
@@ -431,7 +461,7 @@ pub trait FsCopy: BaseFsCopy {
     &self,
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
-  ) -> io::Result<u64> {
+  ) -> io::Result<()> {
     self.base_fs_copy(from.as_ref(), to.as_ref())
   }
 }
@@ -492,13 +522,7 @@ pub trait FsCreateDir: BaseFsCreateDir {
   ) -> io::Result<()> {
     self.base_fs_create_dir(path.as_ref(), options)
   }
-}
 
-impl<T: BaseFsCreateDir> FsCreateDir for T {}
-
-// == FsCreateDirAll ==
-
-pub trait FsCreateDirAll: BaseFsCreateDir {
   fn fs_create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
     self.base_fs_create_dir(
       path.as_ref(),
@@ -510,7 +534,7 @@ pub trait FsCreateDirAll: BaseFsCreateDir {
   }
 }
 
-impl<T: BaseFsCreateDir> FsCreateDirAll for T {}
+impl<T: BaseFsCreateDir> FsCreateDir for T {}
 
 // == FsHardLink ==
 
@@ -629,7 +653,7 @@ pub trait BaseFsMetadata {
 
   #[doc(hidden)]
   fn base_fs_exists(&self, path: &Path) -> io::Result<bool> {
-    match self.base_fs_symlink_metadata(path) {
+    match self.base_fs_metadata(path) {
       Ok(_) => Ok(true),
       Err(err) => {
         if err.kind() == ErrorKind::NotFound {
@@ -683,11 +707,15 @@ pub trait FsMetadata: BaseFsMetadata {
     self.fs_is_dir(path).unwrap_or(false)
   }
 
+  /// Returns whether the path exists, following symbolic links (matching
+  /// [`std::fs::exists`]). Dangling symbolic links return `Ok(false)`.
   #[inline]
   fn fs_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
     self.base_fs_exists(path.as_ref())
   }
 
+  /// Returns whether the path exists, following symbolic links and mapping
+  /// errors to `false`. Dangling symbolic links return `false`.
   #[inline]
   fn fs_exists_no_err(&self, path: impl AsRef<Path>) -> bool {
     self.base_fs_exists_no_err(path.as_ref())
@@ -981,30 +1009,13 @@ pub trait FsSetPermissions: BaseFsSetPermissions {
 
 impl<T: BaseFsSetPermissions> FsSetPermissions for T {}
 
-// == FsSymlinkDir ==
+// == FsSymlink ==
 
-pub trait BaseFsSymlinkDir {
+pub trait BaseFsSymlink {
   #[doc(hidden)]
   fn base_fs_symlink_dir(&self, original: &Path, link: &Path)
   -> io::Result<()>;
-}
 
-pub trait FsSymlinkDir: BaseFsSymlinkDir {
-  #[inline]
-  fn fs_symlink_dir(
-    &self,
-    original: impl AsRef<Path>,
-    link: impl AsRef<Path>,
-  ) -> io::Result<()> {
-    self.base_fs_symlink_dir(original.as_ref(), link.as_ref())
-  }
-}
-
-impl<T: BaseFsSymlinkDir> FsSymlinkDir for T {}
-
-// == FsSymlinkFile ==
-
-pub trait BaseFsSymlinkFile {
   #[doc(hidden)]
   fn base_fs_symlink_file(
     &self,
@@ -1013,7 +1024,16 @@ pub trait BaseFsSymlinkFile {
   ) -> io::Result<()>;
 }
 
-pub trait FsSymlinkFile: BaseFsSymlinkFile {
+pub trait FsSymlink: BaseFsSymlink {
+  #[inline]
+  fn fs_symlink_dir(
+    &self,
+    original: impl AsRef<Path>,
+    link: impl AsRef<Path>,
+  ) -> io::Result<()> {
+    self.base_fs_symlink_dir(original.as_ref(), link.as_ref())
+  }
+
   #[inline]
   fn fs_symlink_file(
     &self,
@@ -1024,7 +1044,7 @@ pub trait FsSymlinkFile: BaseFsSymlinkFile {
   }
 }
 
-impl<T: BaseFsSymlinkFile> FsSymlinkFile for T {}
+impl<T: BaseFsSymlink> FsSymlink for T {}
 
 // == FsWrite ==
 

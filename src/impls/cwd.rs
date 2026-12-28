@@ -170,14 +170,20 @@ impl<T: EnvVars> EnvVars for CwdSys<T> {
 }
 
 impl<T: BaseEnvRemoveVar> BaseEnvRemoveVar for CwdSys<T> {
-  fn base_env_remove_var(&self, key: &OsStr) {
-    self.inner.base_env_remove_var(key);
+  unsafe fn base_env_remove_var(&self, key: &OsStr) {
+    // SAFETY: caller upholds `BaseEnvRemoveVar::base_env_remove_var` contract
+    unsafe {
+      self.inner.base_env_remove_var(key);
+    }
   }
 }
 
 impl<T: BaseEnvSetVar> BaseEnvSetVar for CwdSys<T> {
-  fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
-    self.inner.base_env_set_var(key, value);
+  unsafe fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
+    // SAFETY: caller upholds `BaseEnvSetVar::base_env_set_var` contract
+    unsafe {
+      self.inner.base_env_set_var(key, value);
+    }
   }
 }
 
@@ -257,7 +263,7 @@ impl<T: BaseFsCloneFile> BaseFsCloneFile for CwdSys<T> {
 }
 
 impl<T: BaseFsCopy> BaseFsCopy for CwdSys<T> {
-  fn base_fs_copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
+  fn base_fs_copy(&self, from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = self.resolve_paths(from, to);
     self.inner.base_fs_copy(&from, &to)
   }
@@ -414,7 +420,7 @@ impl<T: BaseFsSetPermissions> BaseFsSetPermissions for CwdSys<T> {
   }
 }
 
-impl<T: BaseFsSymlinkDir> BaseFsSymlinkDir for CwdSys<T> {
+impl<T: BaseFsSymlink> BaseFsSymlink for CwdSys<T> {
   fn base_fs_symlink_dir(
     &self,
     original: &Path,
@@ -424,9 +430,7 @@ impl<T: BaseFsSymlinkDir> BaseFsSymlinkDir for CwdSys<T> {
       .inner
       .base_fs_symlink_dir(original, &self.resolve_path(link))
   }
-}
 
-impl<T: BaseFsSymlinkFile> BaseFsSymlinkFile for CwdSys<T> {
   fn base_fs_symlink_file(
     &self,
     original: &Path,
@@ -508,7 +512,17 @@ mod memory_tests {
     }
   }
 
-  impl BaseFsSymlinkFile for RecordingSymlinkSys {
+  impl BaseFsSymlink for RecordingSymlinkSys {
+    fn base_fs_symlink_dir(
+      &self,
+      original: &Path,
+      link: &Path,
+    ) -> io::Result<()> {
+      *self.recorded.write().unwrap_or_else(|err| err.into_inner()) =
+        Some((original.to_path_buf(), link.to_path_buf()));
+      Ok(())
+    }
+
     fn base_fs_symlink_file(
       &self,
       original: &Path,
@@ -656,13 +670,19 @@ mod memory_tests {
   #[test]
   fn delegates_unrelated_traits() {
     let inner = InMemorySys::new_with_cwd("/");
-    inner.env_set_var("KEY", "before");
+    // SAFETY: InMemorySys stores env vars in an instance-local map
+    unsafe {
+      inner.env_set_var("KEY", "before");
+    }
     let time = SystemTime::UNIX_EPOCH + Duration::from_secs(123);
     inner.set_time(Some(time));
     let sys = CwdSys::new(inner.clone()).unwrap();
 
     assert_eq!(sys.env_var("KEY").unwrap(), "before");
-    sys.env_set_var("KEY", "after");
+    // SAFETY: InMemorySys stores env vars in an instance-local map
+    unsafe {
+      sys.env_set_var("KEY", "after");
+    }
     assert_eq!(inner.env_var("KEY").unwrap(), "after");
     assert_eq!(sys.sys_time_now(), time);
   }

@@ -571,13 +571,13 @@ impl EnvVars for InMemorySys {
 }
 
 impl BaseEnvRemoveVar for InMemorySys {
-  fn base_env_remove_var(&self, key: &OsStr) {
+  unsafe fn base_env_remove_var(&self, key: &OsStr) {
     self.0.write().envs.remove(key);
   }
 }
 
 impl BaseEnvSetVar for InMemorySys {
-  fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
+  unsafe fn base_env_set_var(&self, key: &OsStr, value: &OsStr) {
     self
       .0
       .write()
@@ -681,17 +681,15 @@ impl BaseFsSymlinkChown for InMemorySys {
 }
 
 impl BaseFsCopy for InMemorySys {
-  fn base_fs_copy(&self, from: &Path, to: &Path) -> Result<u64> {
+  fn base_fs_copy(&self, from: &Path, to: &Path) -> Result<()> {
     let data = self.fs_read(from)?;
-    let len = data.len();
-    self.fs_write(to, data)?;
-    Ok(len as u64)
+    self.fs_write(to, data)
   }
 }
 
 impl BaseFsCloneFile for InMemorySys {
   fn base_fs_clone_file(&self, from: &Path, to: &Path) -> Result<()> {
-    self.base_fs_copy(from, to).map(|_| ())
+    self.base_fs_copy(from, to)
   }
 }
 
@@ -1570,7 +1568,7 @@ impl BaseFsSetPermissions for InMemorySys {
   }
 }
 
-impl BaseFsSymlinkDir for InMemorySys {
+impl BaseFsSymlink for InMemorySys {
   fn base_fs_symlink_dir(
     &self,
     original: &Path,
@@ -1578,9 +1576,7 @@ impl BaseFsSymlinkDir for InMemorySys {
   ) -> std::io::Result<()> {
     self.base_fs_symlink_file(original, link)
   }
-}
 
-impl BaseFsSymlinkFile for InMemorySys {
   fn base_fs_symlink_file(
     &self,
     original: &Path,
@@ -1958,7 +1954,10 @@ mod tests {
   #[test]
   fn test_env_vars() {
     let sys = InMemorySys::default();
-    sys.env_set_var("VALUE", "other");
+    // SAFETY: InMemorySys stores env vars in an instance-local map
+    unsafe {
+      sys.env_set_var("VALUE", "other");
+    }
     assert_eq!(sys.env_var_os("VALUE"), Some("other".into()));
   }
 
@@ -2404,9 +2403,21 @@ mod tests {
 
   #[test]
   fn test_fs_exists() {
-    let sys = InMemorySys::default();
+    let sys = InMemorySys::new_with_cwd("/");
     sys.fs_insert("hello.txt", "hello\n");
     assert!(sys.fs_exists("hello.txt").unwrap());
+    assert!(sys.fs_exists_no_err("hello.txt"));
+
+    sys.fs_symlink_file("/hello.txt", "/valid_link").unwrap();
+    assert!(sys.fs_exists("/valid_link").unwrap());
+    assert!(sys.fs_exists_no_err("/valid_link"));
+
+    sys
+      .fs_symlink_file("/missing.txt", "/dangling_link")
+      .unwrap();
+    assert!(!sys.fs_exists("/dangling_link").unwrap());
+    assert!(!sys.fs_exists_no_err("/dangling_link"));
+    assert!(sys.fs_is_symlink("/dangling_link").unwrap());
   }
 
   #[test]
@@ -2937,13 +2948,19 @@ mod tests {
     let sys = InMemorySys::default();
     if cfg!(windows) {
       assert_eq!(sys.env_programs_dir(), None);
-      sys.env_set_var("LOCALAPPDATA", r"C:\Users\test\AppData\Local");
+      // SAFETY: InMemorySys stores env vars in an instance-local map
+      unsafe {
+        sys.env_set_var("LOCALAPPDATA", r"C:\Users\test\AppData\Local");
+      }
       assert_eq!(
         sys.env_programs_dir(),
         Some(PathBuf::from(r"C:\Users\test\AppData\Local\Programs"))
       );
     } else {
-      sys.env_set_var("LOCALAPPDATA", "/should/be/ignored");
+      // SAFETY: InMemorySys stores env vars in an instance-local map
+      unsafe {
+        sys.env_set_var("LOCALAPPDATA", "/should/be/ignored");
+      }
       assert_eq!(sys.env_programs_dir(), None);
     }
   }
@@ -3056,7 +3073,7 @@ mod tests {
     assert!(sys.fs_exists("/target.txt").unwrap());
 
     sys.fs_remove_file("/dangling").unwrap();
-    assert!(!sys.fs_exists("/dangling").unwrap());
+    assert!(sys.fs_symlink_metadata("/dangling").is_err());
   }
 
   #[test]
@@ -3117,7 +3134,7 @@ mod tests {
     // renaming a dangling symlink moves the symlink itself
     sys.fs_symlink_file("/missing", "/dangling").unwrap();
     sys.fs_rename("/dangling", "/dangling2").unwrap();
-    assert!(!sys.fs_exists("/dangling").unwrap());
+    assert!(sys.fs_symlink_metadata("/dangling").is_err());
     assert!(sys.fs_is_symlink("/dangling2").unwrap());
     assert_eq!(
       sys.fs_read_link("/dangling2").unwrap(),

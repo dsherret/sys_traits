@@ -53,9 +53,8 @@ use crate::BaseFsRename;
 use crate::BaseFsSetFileTimes;
 use crate::BaseFsSetPermissions;
 use crate::BaseFsSetSymlinkFileTimes;
+use crate::BaseFsSymlink;
 use crate::BaseFsSymlinkChown;
-use crate::BaseFsSymlinkDir;
-use crate::BaseFsSymlinkFile;
 use crate::BaseFsWrite;
 use crate::CreateDirOptions;
 use crate::FileType;
@@ -454,7 +453,7 @@ impl<T: BaseFsCopy + ?Sized> SysWithPathsInErrors<'_, T> {
     &self,
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
-  ) -> io::Result<u64> {
+  ) -> io::Result<()> {
     let from = from.as_ref();
     let to = to.as_ref();
     self
@@ -848,9 +847,9 @@ impl<T: BaseFsSetPermissions + ?Sized> SysWithPathsInErrors<'_, T> {
   }
 }
 
-// == FsSymlinkDir ==
+// == FsSymlink ==
 
-impl<T: BaseFsSymlinkDir + ?Sized> SysWithPathsInErrors<'_, T> {
+impl<T: BaseFsSymlink + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_symlink_dir(
     &self,
     original: impl AsRef<Path>,
@@ -863,11 +862,7 @@ impl<T: BaseFsSymlinkDir + ?Sized> SysWithPathsInErrors<'_, T> {
       .base_fs_symlink_dir(original, link)
       .map_err(|e| err_with_two_paths("symlink directory", original, link, e))
   }
-}
 
-// == FsSymlinkFile ==
-
-impl<T: BaseFsSymlinkFile + ?Sized> SysWithPathsInErrors<'_, T> {
   pub fn fs_symlink_file(
     &self,
     original: impl AsRef<Path>,
@@ -903,7 +898,6 @@ mod tests {
   use super::*;
   use crate::EnvCurrentDir;
   use crate::FsCreateDir;
-  use crate::FsCreateDirAll;
   use crate::FsMetadata;
   use crate::FsRead;
   use crate::FsWrite;
@@ -1130,11 +1124,10 @@ mod tests {
   fn test_fs_copy() {
     let sys = InMemorySys::new_with_cwd("/");
     sys.fs_write("/src.txt", b"hello").unwrap();
-    let bytes = sys
+    sys
       .with_paths_in_errors()
       .fs_copy("/src.txt", "/dst.txt")
       .unwrap();
-    assert_eq!(bytes, 5);
     assert_eq!(&*sys.fs_read("/dst.txt").unwrap(), b"hello");
   }
 
