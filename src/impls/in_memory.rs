@@ -1693,15 +1693,15 @@ impl FsFileAsRaw for InMemoryFile {
 
 impl FsFileLock for InMemoryFile {
   #[inline]
-  fn fs_file_lock(&mut self, _mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_lock(&self, _mode: FsFileLockMode) -> io::Result<()> {
     Ok(())
   }
   #[inline]
-  fn fs_file_try_lock(&mut self, _mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_try_lock(&self, _mode: FsFileLockMode) -> io::Result<()> {
     Ok(())
   }
   #[inline]
-  fn fs_file_unlock(&mut self) -> io::Result<()> {
+  fn fs_file_unlock(&self) -> io::Result<()> {
     Ok(())
   }
 }
@@ -1714,7 +1714,7 @@ impl FsFileIsTerminal for InMemoryFile {
 }
 
 impl FsFileSetLen for InMemoryFile {
-  fn fs_file_set_len(&mut self, size: u64) -> std::io::Result<()> {
+  fn fs_file_set_len(&self, size: u64) -> std::io::Result<()> {
     let size = isize::try_from(size).map(|s| s as usize).map_err(|_| {
       Error::new(ErrorKind::InvalidInput, "File size exceeds isize::MAX")
     })?;
@@ -1748,7 +1748,7 @@ impl FsFileMetadata for InMemoryFile {
 }
 
 impl FsFileSetPermissions for InMemoryFile {
-  fn fs_file_set_permissions(&mut self, mode: u32) -> std::io::Result<()> {
+  fn fs_file_set_permissions(&self, mode: u32) -> std::io::Result<()> {
     let mut inner = self.inner.write();
     inner.mode = mode;
     Ok(())
@@ -1756,7 +1756,7 @@ impl FsFileSetPermissions for InMemoryFile {
 }
 
 impl FsFileSetTimes for InMemoryFile {
-  fn fs_file_set_times(&mut self, times: FsFileTimes) -> std::io::Result<()> {
+  fn fs_file_set_times(&self, times: FsFileTimes) -> std::io::Result<()> {
     let mut inner = self.inner.write();
     if let Some(accessed) = times.accessed {
       inner.accessed = accessed;
@@ -1770,14 +1770,14 @@ impl FsFileSetTimes for InMemoryFile {
 
 impl FsFileSyncAll for InMemoryFile {
   #[inline]
-  fn fs_file_sync_all(&mut self) -> io::Result<()> {
+  fn fs_file_sync_all(&self) -> io::Result<()> {
     Ok(())
   }
 }
 
 impl FsFileSyncData for InMemoryFile {
   #[inline]
-  fn fs_file_sync_data(&mut self) -> io::Result<()> {
+  fn fs_file_sync_data(&self) -> io::Result<()> {
     Ok(())
   }
 }
@@ -2093,7 +2093,7 @@ mod tests {
 
     let file_path = "/dir/perm_test.txt";
     sys.fs_write(file_path, b"Testing perms").unwrap();
-    let mut file = sys.fs_open(file_path, &OpenOptions::new_read()).unwrap();
+    let file = sys.fs_open(file_path, &OpenOptions::new_read()).unwrap();
     file.fs_file_set_permissions(0o755).unwrap();
 
     let guard = file.inner.read();
@@ -2808,7 +2808,7 @@ mod tests {
     sys.set_time(Some(t0));
     sys.fs_write("/orig.txt", b"hello").unwrap();
 
-    let mut file = sys.fs_open("/orig.txt", &OpenOptions::new_read()).unwrap();
+    let file = sys.fs_open("/orig.txt", &OpenOptions::new_read()).unwrap();
     sys.fs_rename("/orig.txt", "/moved.txt").unwrap();
     sys.fs_remove_file("/moved.txt").unwrap();
 
@@ -3007,7 +3007,7 @@ mod tests {
 
     // non-recursive creates single directory with requested mode
     let mut opts = CreateDirOptions::new();
-    opts.mode(0o700);
+    opts.mode = Some(0o700);
     sys.fs_create_dir("/dir", &opts).unwrap();
     assert_eq!(sys.fs_metadata("/dir").unwrap().mode().unwrap(), 0o700);
 
@@ -3018,7 +3018,7 @@ mod tests {
     );
 
     // recursive creates parents with requested mode and succeeds if existing dir
-    opts.recursive();
+    opts.recursive = true;
     sys.fs_create_dir("/a/b", &opts).unwrap();
     assert_eq!(sys.fs_metadata("/a").unwrap().mode().unwrap(), 0o700);
     assert_eq!(sys.fs_metadata("/a/b").unwrap().mode().unwrap(), 0o700);

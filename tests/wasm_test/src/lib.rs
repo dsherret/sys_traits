@@ -33,6 +33,7 @@ use sys_traits::FsFileLock;
 use sys_traits::FsFileLockMode;
 use sys_traits::FsFileMetadata;
 use sys_traits::FsFileSetLen;
+use sys_traits::FsFileSetPermissions;
 use sys_traits::FsFileSetTimes;
 use sys_traits::FsFileSyncAll;
 use sys_traits::FsFileSyncData;
@@ -92,7 +93,8 @@ fn run() -> std::io::Result<()> {
     .unwrap_err();
   assert_eq!(err.kind(), ErrorKind::NotFound); // because not recursive
   let mut options = CreateDirOptions::default();
-  options.recursive().mode(0o755);
+  options.recursive = true;
+  options.mode = Some(0o755);
   sys.fs_create_dir("tests/wasm_test/temp/sub/sub/sub", &options)?;
 
   // random
@@ -392,8 +394,15 @@ fn run() -> std::io::Result<()> {
         .kind(),
       ErrorKind::Unsupported
     );
+    let file = sys.fs_open("file.txt", &OpenOptions::new_read())?;
+    assert_eq!(
+      file.fs_file_set_permissions(0o0777).unwrap_err().kind(),
+      ErrorKind::Unsupported
+    );
   } else {
     sys.fs_set_permissions("file.txt", 0o0777).unwrap();
+    let file = sys.fs_open("file.txt", &OpenOptions::new_read())?;
+    file.fs_file_set_permissions(0o0777).unwrap();
   }
 
   // copy file
@@ -404,7 +413,7 @@ fn run() -> std::io::Result<()> {
   {
     let mut options = OpenOptions::new_write();
     options.truncate = false;
-    let mut fs_file = sys.fs_open("copy.txt", &options)?;
+    let fs_file = sys.fs_open("copy.txt", &options)?;
     fs_file.fs_file_set_len(5)?;
     drop(fs_file);
     assert_eq!(sys.fs_read_to_string("copy.txt").unwrap(), "Hello");
@@ -413,7 +422,7 @@ fn run() -> std::io::Result<()> {
   {
     let mut options = OpenOptions::new_write();
     options.truncate = false;
-    let mut fs_file = sys.fs_open("copy.txt", &options)?;
+    let fs_file = sys.fs_open("copy.txt", &options)?;
     fs_file.fs_file_set_len(10)?;
     drop(fs_file);
     assert_eq!(
@@ -508,10 +517,10 @@ fn run() -> std::io::Result<()> {
       accessed_time.checked_add(Duration::from_secs(100)).unwrap();
     let modified_time =
       modified_time.checked_add(Duration::from_secs(100)).unwrap();
-    let mut file = sys.fs_open("copy.txt", &OpenOptions::new_write())?;
+    let file = sys.fs_open("copy.txt", &OpenOptions::new_write())?;
     let mut file_times = FsFileTimes::new();
-    file_times.accessed(accessed_time);
-    file_times.modified(modified_time);
+    file_times.accessed = Some(accessed_time);
+    file_times.modified = Some(modified_time);
     file.fs_file_set_times(file_times)?;
     drop(file);
     let metadata = sys.fs_metadata("copy.txt")?;
@@ -543,6 +552,10 @@ fn run() -> std::io::Result<()> {
     sys.fs_remove_dir("my_dir/to_remove")?;
     sys.fs_remove_dir("my_dir")?;
     assert!(!sys.fs_exists_no_err("my_dir"));
+    assert_eq!(
+      sys.fs_remove_dir_all("my_dir").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
   }
 
   // is_terminal (too much work to test this properly)
@@ -553,7 +566,7 @@ fn run() -> std::io::Result<()> {
 
   // file lock (not supported in wasm)
   {
-    let mut file = sys.fs_open("copy.txt", &OpenOptions::new_read())?;
+    let file = sys.fs_open("copy.txt", &OpenOptions::new_read())?;
     assert_eq!(
       file
         .fs_file_lock(FsFileLockMode::Shared)
@@ -576,7 +589,7 @@ fn run() -> std::io::Result<()> {
 
   // sync_all and sync_data
   {
-    let mut file = sys.fs_open("copy.txt", &OpenOptions::new_write())?;
+    let file = sys.fs_open("copy.txt", &OpenOptions::new_write())?;
     file.fs_file_sync_all()?;
     file.fs_file_sync_data()?;
   }

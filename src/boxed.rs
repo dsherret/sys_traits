@@ -80,15 +80,15 @@ impl FsFileIsTerminal for BoxedFsFile {
 
 impl FsFileLock for BoxedFsFile {
   #[inline]
-  fn fs_file_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_lock(&self, mode: FsFileLockMode) -> io::Result<()> {
     self.0.fs_file_lock(mode)
   }
   #[inline]
-  fn fs_file_try_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_try_lock(&self, mode: FsFileLockMode) -> io::Result<()> {
     self.0.fs_file_try_lock(mode)
   }
   #[inline]
-  fn fs_file_unlock(&mut self) -> io::Result<()> {
+  fn fs_file_unlock(&self) -> io::Result<()> {
     self.0.fs_file_unlock()
   }
 }
@@ -102,35 +102,35 @@ impl FsFileMetadata for BoxedFsFile {
 
 impl FsFileSetLen for BoxedFsFile {
   #[inline]
-  fn fs_file_set_len(&mut self, size: u64) -> io::Result<()> {
+  fn fs_file_set_len(&self, size: u64) -> io::Result<()> {
     self.0.fs_file_set_len(size)
   }
 }
 
 impl FsFileSetPermissions for BoxedFsFile {
   #[inline]
-  fn fs_file_set_permissions(&mut self, perm: u32) -> io::Result<()> {
+  fn fs_file_set_permissions(&self, perm: u32) -> io::Result<()> {
     self.0.fs_file_set_permissions(perm)
   }
 }
 
 impl FsFileSetTimes for BoxedFsFile {
   #[inline]
-  fn fs_file_set_times(&mut self, times: FsFileTimes) -> io::Result<()> {
+  fn fs_file_set_times(&self, times: FsFileTimes) -> io::Result<()> {
     self.0.fs_file_set_times(times)
   }
 }
 
 impl FsFileSyncAll for BoxedFsFile {
   #[inline]
-  fn fs_file_sync_all(&mut self) -> io::Result<()> {
+  fn fs_file_sync_all(&self) -> io::Result<()> {
     self.0.fs_file_sync_all()
   }
 }
 
 impl FsFileSyncData for BoxedFsFile {
   #[inline]
-  fn fs_file_sync_data(&mut self) -> io::Result<()> {
+  fn fs_file_sync_data(&self) -> io::Result<()> {
     self.0.fs_file_sync_data()
   }
 }

@@ -559,18 +559,22 @@ impl BaseFsOpen for RealSys {
       #[cfg(not(unix))]
       let _ = mode;
     }
-    if let Some(flags) = options.custom_flags {
+    if let Some(flags) = options.unix_custom_flags {
       #[cfg(unix)]
       {
         use std::os::unix::fs::OpenOptionsExt;
         builder.custom_flags(flags);
       }
+      #[cfg(not(unix))]
+      let _ = flags;
+    }
+    if let Some(flags) = options.windows_custom_flags {
       #[cfg(windows)]
       {
         use std::os::windows::fs::OpenOptionsExt;
         builder.custom_flags(flags);
       }
-      #[cfg(all(not(windows), not(unix)))]
+      #[cfg(not(windows))]
       let _ = flags;
     }
     if let Some(value) = options.access_mode {
@@ -856,7 +860,7 @@ impl FsFileIsTerminal for RealFsFile {
 
 impl FsFileLock for RealFsFile {
   #[inline]
-  fn fs_file_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_lock(&self, mode: FsFileLockMode) -> io::Result<()> {
     match mode {
       FsFileLockMode::Shared => self.0.lock_shared(),
       FsFileLockMode::Exclusive => self.0.lock(),
@@ -864,7 +868,7 @@ impl FsFileLock for RealFsFile {
   }
 
   #[inline]
-  fn fs_file_try_lock(&mut self, mode: FsFileLockMode) -> io::Result<()> {
+  fn fs_file_try_lock(&self, mode: FsFileLockMode) -> io::Result<()> {
     let result = match mode {
       FsFileLockMode::Shared => self.0.try_lock_shared(),
       FsFileLockMode::Exclusive => self.0.try_lock(),
@@ -873,7 +877,7 @@ impl FsFileLock for RealFsFile {
   }
 
   #[inline]
-  fn fs_file_unlock(&mut self) -> io::Result<()> {
+  fn fs_file_unlock(&self) -> io::Result<()> {
     self.0.unlock()
   }
 }
@@ -889,7 +893,7 @@ fn map_try_lock_err(err: std::fs::TryLockError) -> Error {
 
 impl FsFileSetLen for RealFsFile {
   #[inline]
-  fn fs_file_set_len(&mut self, size: u64) -> std::io::Result<()> {
+  fn fs_file_set_len(&self, size: u64) -> std::io::Result<()> {
     self.0.set_len(size)
   }
 }
@@ -906,7 +910,7 @@ impl FsFileMetadata for RealFsFile {
 
 impl FsFileSetPermissions for RealFsFile {
   #[inline]
-  fn fs_file_set_permissions(&mut self, mode: u32) -> Result<()> {
+  fn fs_file_set_permissions(&self, mode: u32) -> Result<()> {
     #[cfg(unix)]
     {
       use std::os::unix::fs::PermissionsExt;
@@ -916,13 +920,16 @@ impl FsFileSetPermissions for RealFsFile {
     #[cfg(not(unix))]
     {
       let _ = mode;
-      Ok(())
+      Err(std::io::Error::new(
+        ErrorKind::Unsupported,
+        "cannot set file permissions on this platform",
+      ))
     }
   }
 }
 
 impl FsFileSetTimes for RealFsFile {
-  fn fs_file_set_times(&mut self, times: FsFileTimes) -> io::Result<()> {
+  fn fs_file_set_times(&self, times: FsFileTimes) -> io::Result<()> {
     let mut std_times = std::fs::FileTimes::new();
     if let Some(atime) = times.accessed {
       std_times = std_times.set_accessed(atime);
@@ -936,14 +943,14 @@ impl FsFileSetTimes for RealFsFile {
 
 impl FsFileSyncAll for RealFsFile {
   #[inline]
-  fn fs_file_sync_all(&mut self) -> io::Result<()> {
+  fn fs_file_sync_all(&self) -> io::Result<()> {
     self.0.sync_all()
   }
 }
 
 impl FsFileSyncData for RealFsFile {
   #[inline]
-  fn fs_file_sync_data(&mut self) -> io::Result<()> {
+  fn fs_file_sync_data(&self) -> io::Result<()> {
     self.0.sync_data()
   }
 }
@@ -1120,13 +1127,13 @@ mod test {
 
     let mut opts = OpenOptions::new_read();
     opts.write = true;
-    let mut file = sys.fs_open(&file_path, &opts).unwrap();
+    let file = sys.fs_open(&file_path, &opts).unwrap();
     file.fs_file_lock(FsFileLockMode::Shared).unwrap();
     file.fs_file_unlock().unwrap();
     file.fs_file_try_lock(FsFileLockMode::Shared).unwrap();
     file.fs_file_unlock().unwrap();
     file.fs_file_lock(FsFileLockMode::Exclusive).unwrap();
-    let mut other = sys.fs_open(&file_path, &opts).unwrap();
+    let other = sys.fs_open(&file_path, &opts).unwrap();
     assert_eq!(
       other
         .fs_file_try_lock(FsFileLockMode::Exclusive)
@@ -1270,5 +1277,21 @@ mod test {
     let home = real_home_dir_with_env(&EmptyEnv);
     assert!(home.is_some());
     assert!(!home.unwrap().as_os_str().is_empty());
+  }
+
+  #[test]
+  fn test_file_set_permissions() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file_path = temp_dir.path().join("perm.txt");
+    RealSys.fs_write(&file_path, "data").unwrap();
+    let file = RealSys
+      .fs_open(&file_path, &OpenOptions::new_read())
+      .unwrap();
+    let result = file.fs_file_set_permissions(0o644);
+    if cfg!(unix) {
+      assert!(result.is_ok());
+    } else {
+      assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
+    }
   }
 }
