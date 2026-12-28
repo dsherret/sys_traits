@@ -26,7 +26,7 @@ pub use real::real_home_dir_with_env;
 
 #[cfg(feature = "memory")]
 mod in_memory;
-#[cfg(all(feature = "real", not(target_arch = "wasm32"),))]
+#[cfg(all(feature = "real", not(target_arch = "wasm32")))]
 mod real;
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 mod wasm;

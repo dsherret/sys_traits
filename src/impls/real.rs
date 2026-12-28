@@ -1153,6 +1153,13 @@ mod test {
         .kind(),
       ErrorKind::WouldBlock
     );
+    assert_eq!(
+      other
+        .fs_file_try_lock(FsFileLockMode::Shared)
+        .unwrap_err()
+        .kind(),
+      ErrorKind::WouldBlock
+    );
     file.fs_file_unlock().unwrap();
     file.fs_file_try_lock(FsFileLockMode::Exclusive).unwrap();
     file.fs_file_unlock().unwrap();

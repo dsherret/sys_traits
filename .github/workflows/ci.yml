@@ -63,6 +63,7 @@ jobs:
           cargo build --target wasm32-unknown-unknown --features real
           cargo build --target wasm32-unknown-unknown --features memory
           cargo build --target wasm32-unknown-unknown --features wasm
+          cargo build --target wasm32-unknown-unknown --all-features
 
       - name: Build android linux
         if: contains(matrix.os, 'ubuntu')

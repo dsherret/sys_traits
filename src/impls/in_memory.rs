@@ -482,7 +482,10 @@ impl Default for InMemorySys {
       thread_sleep_enabled: true,
       random_seed: None,
       #[cfg(any(not(feature = "real"), target_arch = "wasm32"))]
-      fallback_random_state: 0,
+      fallback_random_state: std::hash::BuildHasher::hash_one(
+        &std::collections::hash_map::RandomState::new(),
+        0u8,
+      ),
       time: None,
       umask: 0o666,
     })))
