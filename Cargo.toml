@@ -2,9 +2,6 @@
 name = "sys_traits"
 version = "0.1.30"
 edition = "2021"
-license = "MIT"
-repository = "https://github.com/dsherret/sys_traits"
-description = "Trait per function for system related functionality."
 exclude = [
   "/.github",
   "/.gitignore",
@@ -13,6 +10,9 @@ exclude = [
   "/dprint.json",
   "/rust-toolchain.toml",
 ]
+license = "MIT"
+repository = "https://github.com/dsherret/sys_traits"
+description = "Trait per function for system related functionality."
 
 [package.metadata.docs.rs]
 all-features = true
