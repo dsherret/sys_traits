@@ -1151,6 +1151,18 @@ mod tests {
     assert_eq!(cloned.collect::<Vec<_>>(), vec![("K".into(), "V".into())]);
   }
 
+  #[cfg(feature = "serde_json")]
+  #[test]
+  fn test_open_options_serde_custom_flags() {
+    let options: OpenOptions = serde_json::from_str(
+      r#"{"read":true,"unixCustomFlags":123,"windowsCustomFlags":456}"#,
+    )
+    .unwrap();
+    assert!(options.read);
+    assert_eq!(options.unix_custom_flags, Some(123));
+    assert_eq!(options.windows_custom_flags, Some(456));
+  }
+
   #[test]
   fn test_env_var_path_filters_empty_values() {
     struct FakeEnv;

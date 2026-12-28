@@ -1293,7 +1293,7 @@ impl BaseFsRemoveDirAll for InMemorySys {
     let dir_name = match abs_path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Ok(()); // previously deleted
+        return Err(Error::new(ErrorKind::NotFound, "Directory not found"));
       }
     };
 
@@ -1305,7 +1305,7 @@ impl BaseFsRemoveDirAll for InMemorySys {
         }
         _ => Err(Error::other("Not a directory")),
       },
-      Err(_) => Ok(()), // previously deleted
+      Err(_) => Err(Error::new(ErrorKind::NotFound, "Directory not found")),
     }
   }
 }
@@ -2559,6 +2559,10 @@ mod tests {
     sys.fs_create_dir_all("/test/test").unwrap();
     assert!(sys.fs_remove_dir_all("/test").is_ok());
     assert!(!sys.fs_exists_no_err("/test"));
+    assert_eq!(
+      sys.fs_remove_dir_all("/test").unwrap_err().kind(),
+      ErrorKind::NotFound
+    );
   }
 
   #[test]

@@ -1294,4 +1294,35 @@ mod test {
       assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
     }
   }
+
+  #[cfg(unix)]
+  #[test]
+  fn test_unix_custom_flags() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("target.txt");
+    let link = temp_dir.path().join("link.txt");
+    RealSys.fs_write(&target, "data").unwrap();
+    RealSys.fs_symlink_file(&target, &link).unwrap();
+
+    let mut opts = OpenOptions::new_read();
+    opts.unix_custom_flags = Some(libc::O_NOFOLLOW);
+    assert!(RealSys.fs_open(&link, &opts).is_err());
+    assert!(RealSys.fs_open(&target, &opts).is_ok());
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn test_windows_custom_flags() {
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let temp_dir = tempfile::tempdir().unwrap();
+
+    assert!(
+      RealSys
+        .fs_open(temp_dir.path(), &OpenOptions::new_read())
+        .is_err()
+    );
+    let mut opts = OpenOptions::new_read();
+    opts.windows_custom_flags = Some(FILE_FLAG_BACKUP_SEMANTICS);
+    assert!(RealSys.fs_open(temp_dir.path(), &opts).is_ok());
+  }
 }
