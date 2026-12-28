@@ -777,12 +777,14 @@ mod real_tests {
     sys.env_set_current_dir(temp_dir.path()).unwrap();
 
     assert_eq!(sys.env_current_dir().unwrap(), expected_cwd);
-    assert!(!sys
-      .env_current_dir()
-      .unwrap()
-      .as_os_str()
-      .to_string_lossy()
-      .starts_with(r"\\?\"));
+    assert!(
+      !sys
+        .env_current_dir()
+        .unwrap()
+        .as_os_str()
+        .to_string_lossy()
+        .starts_with(r"\\?\")
+    );
 
     sys.fs_write("file.txt", "data").unwrap();
     assert_eq!(

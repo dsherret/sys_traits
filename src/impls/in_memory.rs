@@ -206,7 +206,7 @@ struct InMemorySysInner {
   cwd: PathBuf,
   thread_sleep_enabled: bool,
   random_seed: Option<u64>,
-  #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
+  #[cfg(any(not(feature = "real"), target_arch = "wasm32"))]
   fallback_random_state: u64,
   envs: HashMap<OsString, OsString>,
   time: Option<SystemTime>,
@@ -264,10 +264,10 @@ impl InMemorySysInner {
             seen_entries.insert(current_path.clone());
           }
           if !seen_entries.insert(target_path.clone()) {
-            return Err(Error::new(
-              ErrorKind::Other,
-              format!("Symlink loop detected resolving '{}'", path.display()),
-            ));
+            return Err(Error::other(format!(
+              "Symlink loop detected resolving '{}'",
+              path.display()
+            )));
           }
           path = Cow::Owned(target_path);
         }
@@ -289,10 +289,10 @@ impl InMemorySysInner {
         LookupUntilSymlinkEntry::MidPathSymlink { resolved_path, .. } => {
           followed_count += 1;
           if followed_count > MAX_MID_PATH_SYMLINKS {
-            return Err(Error::new(
-              ErrorKind::Other,
-              format!("Symlink loop detected resolving '{}'", path.display()),
-            ));
+            return Err(Error::other(format!(
+              "Symlink loop detected resolving '{}'",
+              path.display()
+            )));
           }
           path = Cow::Owned(resolved_path);
         }
@@ -357,10 +357,7 @@ impl InMemorySysInner {
               ),
             ));
           } else {
-            return Err(Error::new(
-              ErrorKind::Other,
-              "Path leads into a file or symlink",
-            ));
+            return Err(Error::other("Path leads into a file or symlink"));
           }
         }
         DirectoryEntry::Symlink(symlink) => {
@@ -459,10 +456,7 @@ impl InMemorySysInner {
               "Path already exists and is not a directory",
             ));
           }
-          return Err(Error::new(
-            ErrorKind::Other,
-            "Path leads into a file or symlink",
-          ));
+          return Err(Error::other("Path leads into a file or symlink"));
         }
       }
     }
@@ -487,7 +481,7 @@ impl Default for InMemorySys {
       cwd: PathBuf::from("/"),
       thread_sleep_enabled: true,
       random_seed: None,
-      #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
+      #[cfg(any(not(feature = "real"), target_arch = "wasm32"))]
       fallback_random_state: 0,
       time: None,
       umask: 0o666,
@@ -625,7 +619,9 @@ impl EnvTempDir for InMemorySys {
       };
       Ok(path)
     } else {
-      Err(std::io::Error::new(ErrorKind::Other, "Create a root for the InMemorySys file system before getting the temp dir."))
+      Err(std::io::Error::other(
+        "Create a root for the InMemorySys file system before getting the temp dir.",
+      ))
     }
   }
 }
@@ -666,10 +662,7 @@ impl BaseFsChown for InMemorySys {
     _uid: Option<u32>,
     _gid: Option<u32>,
   ) -> Result<()> {
-    Err(Error::new(
-      ErrorKind::Other,
-      "chown is not supported on this platform",
-    ))
+    Err(Error::other("chown is not supported on this platform"))
   }
 }
 
@@ -680,10 +673,7 @@ impl BaseFsSymlinkChown for InMemorySys {
     _uid: Option<u32>,
     _gid: Option<u32>,
   ) -> Result<()> {
-    Err(Error::new(
-      ErrorKind::Other,
-      "lchown is not supported on this platform",
-    ))
+    Err(Error::other("lchown is not supported on this platform"))
   }
 }
 
@@ -725,13 +715,10 @@ impl BaseFsCreateDir for InMemorySys {
           } => {
             followed_count += 1;
             if followed_count > MAX_MID_PATH_SYMLINKS {
-              return Err(Error::new(
-                ErrorKind::Other,
-                format!(
-                  "Symlink loop detected resolving '{}'",
-                  current.display()
-                ),
-              ));
+              return Err(Error::other(format!(
+                "Symlink loop detected resolving '{}'",
+                current.display()
+              )));
             }
             // do not materialize missing directories through a dangling symlink
             match inner.lookup_entry_detail(&target_path)? {
@@ -800,7 +787,7 @@ impl BaseFsCreateDir for InMemorySys {
     let dir_name = match resolved_path.file_name() {
       Some(n) => n.to_string_lossy().into_owned(),
       None => {
-        return Err(Error::new(ErrorKind::Other, "Invalid directory path"));
+        return Err(Error::other("Invalid directory path"));
       }
     };
     // lazily materialize the filesystem root so non-recursive creation directly
@@ -848,10 +835,7 @@ impl BaseFsHardLink for InMemorySys {
       match entry {
         DirectoryEntry::File(file) => file.inner.clone(),
         DirectoryEntry::Directory(_) | DirectoryEntry::Symlink(_) => {
-          return Err(Error::new(
-            ErrorKind::Other,
-            "Cannot hard link directories or symlinks",
-          ));
+          return Err(Error::other("Cannot hard link directories or symlinks"));
         }
       }
     };
@@ -870,19 +854,13 @@ impl BaseFsHardLink for InMemorySys {
     let parent_path = match dst.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot hard link to root or invalid path",
-        ));
+        return Err(Error::other("Cannot hard link to root or invalid path"));
       }
     };
     let file_name = match dst.file_name() {
       Some(n) => n.to_string_lossy().into_owned(),
       None => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "No destination file name found",
-        ));
+        return Err(Error::other("No destination file name found"));
       }
     };
 
@@ -1087,10 +1065,7 @@ impl BaseFsOpen for InMemorySys {
     let parent_path = match path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot open root or invalid path",
-        ));
+        return Err(Error::other("Cannot open root or invalid path"));
       }
     };
 
@@ -1098,7 +1073,7 @@ impl BaseFsOpen for InMemorySys {
     let file_name = match path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Err(Error::new(ErrorKind::Other, "No file name found"));
+        return Err(Error::other("No file name found"));
       }
     };
 
@@ -1120,7 +1095,7 @@ impl BaseFsOpen for InMemorySys {
             append: options.append,
           })
         }
-        _ => Err(Error::new(ErrorKind::Other, "Path is not a file")),
+        _ => Err(Error::other("Path is not a file")),
       },
       Err(insert_pos) => {
         if !options.create && !options.create_new {
@@ -1182,10 +1157,7 @@ impl BaseFsReadDir for InMemorySys {
           .collect::<Vec<_>>()
           .into_iter(),
       )),
-      _ => Err(std::io::Error::new(
-        std::io::ErrorKind::Other,
-        "Path is not a directory",
-      )),
+      _ => Err(std::io::Error::other("Path is not a directory")),
     }
   }
 }
@@ -1276,17 +1248,14 @@ impl BaseFsRemoveDir for InMemorySys {
     let parent_path = match abs_path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot remove root or invalid path",
-        ));
+        return Err(Error::other("Cannot remove root or invalid path"));
       }
     };
     let parent = inner.find_directory_mut(parent_path, None)?;
     let dir_name = match abs_path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Err(Error::new(ErrorKind::Other, "Directory not found"));
+        return Err(Error::other("Directory not found"));
       }
     };
 
@@ -1294,12 +1263,12 @@ impl BaseFsRemoveDir for InMemorySys {
       Ok(pos) => match &parent.entries[pos] {
         DirectoryEntry::Directory(dir) => {
           if !dir.entries.is_empty() {
-            return Err(Error::new(ErrorKind::Other, "Directory is not empty"));
+            return Err(Error::other("Directory is not empty"));
           }
           parent.entries.remove(pos);
           Ok(())
         }
-        _ => Err(Error::new(ErrorKind::Other, "Not a directory")),
+        _ => Err(Error::other("Not a directory")),
       },
       Err(_) => Err(Error::new(ErrorKind::NotFound, "Directory not found")),
     }
@@ -1316,10 +1285,7 @@ impl BaseFsRemoveDirAll for InMemorySys {
     let parent_path = match abs_path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot remove root or invalid path",
-        ));
+        return Err(Error::other("Cannot remove root or invalid path"));
       }
     };
     let parent = inner.find_directory_mut(parent_path, None)?;
@@ -1336,7 +1302,7 @@ impl BaseFsRemoveDirAll for InMemorySys {
           parent.entries.remove(pos);
           Ok(())
         }
-        _ => Err(Error::new(ErrorKind::Other, "Not a directory")),
+        _ => Err(Error::other("Not a directory")),
       },
       Err(_) => Ok(()), // previously deleted
     }
@@ -1353,17 +1319,14 @@ impl BaseFsRemoveFile for InMemorySys {
     let parent_path = match path.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot remove root or invalid path",
-        ));
+        return Err(Error::other("Cannot remove root or invalid path"));
       }
     };
     let parent = inner.find_directory_mut(parent_path, None)?;
     let file_name = match path.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Err(Error::new(ErrorKind::Other, "No file name found"));
+        return Err(Error::other("No file name found"));
       }
     };
 
@@ -1376,9 +1339,7 @@ impl BaseFsRemoveFile for InMemorySys {
           parent.entries.remove(pos);
           Ok(())
         }
-        DirectoryEntry::Directory(_) => {
-          Err(Error::new(ErrorKind::Other, "Not a file"))
-        }
+        DirectoryEntry::Directory(_) => Err(Error::other("Not a file")),
       },
       Err(_) => Err(Error::new(ErrorKind::NotFound, "File not found")),
     }
@@ -1432,55 +1393,43 @@ impl BaseFsRename for InMemorySys {
     let from_parent_path = match resolved_from.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot rename root or invalid path",
-        ));
+        return Err(Error::other("Cannot rename root or invalid path"));
       }
     };
     let from_file_name = match resolved_from.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Err(Error::new(ErrorKind::Other, "No source file name found"));
+        return Err(Error::other("No source file name found"));
       }
     };
     let to_parent_path = match resolved_to.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "Cannot rename to root or invalid path",
-        ));
+        return Err(Error::other("Cannot rename to root or invalid path"));
       }
     };
     let to_file_name = match resolved_to.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Err(Error::new(
-          ErrorKind::Other,
-          "No destination file name found",
-        ));
+        return Err(Error::other("No destination file name found"));
       }
     };
 
     // prevent moving a directory into itself or one of its descendants
     if source_is_dir && resolved_to.starts_with(&resolved_from) {
-      return Err(Error::new(
-        ErrorKind::Other,
+      return Err(Error::other(
         "Cannot rename a directory into itself or a subdirectory",
       ));
     }
 
     if let Some((dest_is_dir, dest_dir_empty)) = dest_state {
       if source_is_dir && !dest_is_dir {
-        return Err(Error::new(
-          ErrorKind::Other,
+        return Err(Error::other(
           "Cannot overwrite a non-directory with a directory",
         ));
       }
       if !source_is_dir && dest_is_dir {
-        return Err(Error::new(
-          ErrorKind::Other,
+        return Err(Error::other(
           "Cannot overwrite a directory with a non-directory",
         ));
       }
@@ -1643,8 +1592,7 @@ impl BaseFsSymlinkFile for InMemorySys {
     let parent_path = match link.parent() {
       Some(p) if !p.as_os_str().is_empty() => p,
       _ => {
-        return Err(Error::new(
-          ErrorKind::Other,
+        return Err(Error::other(
           "Cannot create symlink at root or invalid path",
         ));
       }
@@ -1652,7 +1600,7 @@ impl BaseFsSymlinkFile for InMemorySys {
     let file_name = match link.file_name() {
       Some(n) => n.to_string_lossy(),
       None => {
-        return Err(Error::new(ErrorKind::Other, "No symlink name found"));
+        return Err(Error::other("No symlink name found"));
       }
     };
     let parent = inner.find_directory_mut(parent_path, None)?;
@@ -1932,13 +1880,12 @@ impl SystemRandom for InMemorySys {
       random_with_seed(seed, buf);
       Ok(())
     } else {
-      #[cfg(all(feature = "getrandom", not(target_arch = "wasm32")))]
+      #[cfg(all(feature = "real", not(target_arch = "wasm32")))]
       {
         drop(inner);
-        getrandom::getrandom(buf)
-          .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))
+        getrandom::getrandom(buf).map_err(|err| Error::other(err.to_string()))
       }
-      #[cfg(any(not(feature = "getrandom"), target_arch = "wasm32"))]
+      #[cfg(any(not(feature = "real"), target_arch = "wasm32"))]
       {
         random_with_seed(&mut inner.fallback_random_state, buf);
         Ok(())
@@ -2164,7 +2111,7 @@ mod tests {
     };
     // Not truncate
     sys.fs_open(file_path, &opts).unwrap(); // creates empty file
-                                            // Now open again with append
+    // Now open again with append
     opts.append = true;
     let mut file = sys.fs_open(file_path, &opts).unwrap();
     // Should start at position 0 in the code, but let's test manually
@@ -2193,9 +2140,9 @@ mod tests {
     sys.fs_write("/dir/file.txt", b"data").unwrap();
     let result = sys.fs_remove_file("/dir");
     assert!(
-            result.is_err(),
-            "Removing a non-empty directory (treated as a directory, not a file) should fail"
-        );
+      result.is_err(),
+      "Removing a non-empty directory (treated as a directory, not a file) should fail"
+    );
   }
 
   #[test]
@@ -2699,16 +2646,20 @@ mod tests {
     assert_eq!(sys.fs_read_to_string("/file_link.txt").unwrap(), "file");
 
     // the final component is still not followed
-    assert!(sys
-      .fs_symlink_metadata("/file_link.txt")
-      .unwrap()
-      .file_type()
-      .is_symlink());
-    assert!(sys
-      .fs_symlink_metadata("/dir_link/sub/file.txt")
-      .unwrap()
-      .file_type()
-      .is_file());
+    assert!(
+      sys
+        .fs_symlink_metadata("/file_link.txt")
+        .unwrap()
+        .file_type()
+        .is_symlink()
+    );
+    assert!(
+      sys
+        .fs_symlink_metadata("/dir_link/sub/file.txt")
+        .unwrap()
+        .file_type()
+        .is_file()
+    );
 
     // writing through a symlink writes to the target
     sys.fs_write("/file_link.txt", "updated").unwrap();

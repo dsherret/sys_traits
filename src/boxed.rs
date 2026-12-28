@@ -364,7 +364,7 @@ impl FsDirEntry for BoxedFsDirEntry {
 
 pub trait EnvVarsBoxed {
   fn env_vars_os_boxed(&self)
-    -> Box<dyn Iterator<Item = (OsString, OsString)>>;
+  -> Box<dyn Iterator<Item = (OsString, OsString)>>;
 }
 
 impl<T: crate::EnvVars> EnvVarsBoxed for T

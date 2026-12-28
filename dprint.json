@@ -5,7 +5,7 @@
   "rustfmt": {
     "max_width": 80,
     "tab_spaces": 2,
-    "edition": "2021",
+    "edition": "2024",
     "imports_granularity": "item"
   },
   "excludes": [

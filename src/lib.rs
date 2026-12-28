@@ -625,7 +625,7 @@ pub trait BaseFsMetadata {
 
   #[doc(hidden)]
   fn base_fs_symlink_metadata(&self, path: &Path)
-    -> io::Result<Self::Metadata>;
+  -> io::Result<Self::Metadata>;
 
   #[doc(hidden)]
   fn base_fs_exists(&self, path: &Path) -> io::Result<bool> {
@@ -986,7 +986,7 @@ impl<T: BaseFsSetPermissions> FsSetPermissions for T {}
 pub trait BaseFsSymlinkDir {
   #[doc(hidden)]
   fn base_fs_symlink_dir(&self, original: &Path, link: &Path)
-    -> io::Result<()>;
+  -> io::Result<()>;
 }
 
 pub trait FsSymlinkDir: BaseFsSymlinkDir {
