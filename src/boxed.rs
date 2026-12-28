@@ -27,7 +27,19 @@ use crate::OpenOptions;
 
 // == FsOpenBoxed ==
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct BoxedFsFile(pub Box<dyn FsFile + Send + 'static>);
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
 pub struct BoxedFsFile(pub Box<dyn FsFile + 'static>);
+
+impl BoxedFsFile {
+  pub fn new<T: FsFile + 'static>(file: T) -> Self {
+    Self(Box::new(file))
+  }
+}
 
 impl io::Read for BoxedFsFile {
   #[inline]
@@ -145,20 +157,23 @@ pub trait FsOpenBoxed {
   ) -> io::Result<BoxedFsFile>;
 }
 
-impl<TFile: FsFile + 'static, T: BaseFsOpen<File = TFile>> FsOpenBoxed for T {
+impl<T: BaseFsOpen + ?Sized> FsOpenBoxed for T {
   fn fs_open_boxed(
     &self,
     path: &Path,
     open_options: &OpenOptions,
   ) -> io::Result<BoxedFsFile> {
-    self
-      .base_fs_open(path, open_options)
-      .map(|file| BoxedFsFile(Box::new(file)))
+    self.base_fs_open(path, open_options).map(BoxedFsFile::new)
   }
 }
 
 // == FsMetadataBoxed ==
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct BoxedFsMetadataValue(pub Box<dyn FsMetadataValue + Send>);
+
+#[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
 pub struct BoxedFsMetadataValue(pub Box<dyn FsMetadataValue>);
 
@@ -278,10 +293,13 @@ pub trait FsMetadataBoxed {
   ) -> io::Result<BoxedFsMetadataValue>;
 }
 
-impl<T: BaseFsMetadata + 'static> FsMetadataBoxed for T {
+impl<T: BaseFsMetadata + ?Sized> FsMetadataBoxed for T
+where
+  T::Metadata: 'static,
+{
   fn fs_metadata_boxed(&self, path: &Path) -> io::Result<BoxedFsMetadataValue> {
     let metadata = self.base_fs_metadata(path)?;
-    Ok(BoxedFsMetadataValue(Box::new(metadata)))
+    Ok(BoxedFsMetadataValue::new(metadata))
   }
 
   fn fs_symlink_metadata_boxed(
@@ -289,42 +307,19 @@ impl<T: BaseFsMetadata + 'static> FsMetadataBoxed for T {
     path: &Path,
   ) -> io::Result<BoxedFsMetadataValue> {
     let metadata = self.base_fs_symlink_metadata(path)?;
-    Ok(BoxedFsMetadataValue(Box::new(metadata)))
+    Ok(BoxedFsMetadataValue::new(metadata))
   }
 }
 
 // == BoxedFsDirEntry ==
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
-struct MappedMetadataFsDirEntry<T: FsDirEntry + 'static>(T);
+pub struct BoxedFsDirEntry(
+  pub Box<dyn FsDirEntry<Metadata = BoxedFsMetadataValue> + Send>,
+);
 
-impl<T: FsDirEntry + 'static> FsDirEntry for MappedMetadataFsDirEntry<T> {
-  type Metadata = BoxedFsMetadataValue;
-
-  #[inline]
-  fn file_name(&self) -> Cow<'_, OsStr> {
-    self.0.file_name()
-  }
-
-  #[inline]
-  fn file_type(&self) -> io::Result<FileType> {
-    self.0.file_type()
-  }
-
-  #[inline]
-  fn metadata(&self) -> io::Result<Self::Metadata> {
-    self
-      .0
-      .metadata()
-      .map(|metadata| BoxedFsMetadataValue(Box::new(metadata)))
-  }
-
-  #[inline]
-  fn path(&self) -> Cow<'_, Path> {
-    self.0.path()
-  }
-}
-
+#[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
 pub struct BoxedFsDirEntry(
   pub Box<dyn FsDirEntry<Metadata = BoxedFsMetadataValue>>,
@@ -360,6 +355,33 @@ impl FsDirEntry for BoxedFsDirEntry {
   }
 }
 
+#[derive(Debug)]
+struct MappedMetadataFsDirEntry<T: FsDirEntry + 'static>(T);
+
+impl<T: FsDirEntry + 'static> FsDirEntry for MappedMetadataFsDirEntry<T> {
+  type Metadata = BoxedFsMetadataValue;
+
+  #[inline]
+  fn file_name(&self) -> Cow<'_, OsStr> {
+    self.0.file_name()
+  }
+
+  #[inline]
+  fn file_type(&self) -> io::Result<FileType> {
+    self.0.file_type()
+  }
+
+  #[inline]
+  fn metadata(&self) -> io::Result<Self::Metadata> {
+    self.0.metadata().map(BoxedFsMetadataValue::new)
+  }
+
+  #[inline]
+  fn path(&self) -> Cow<'_, Path> {
+    self.0.path()
+  }
+}
+
 // == EnvVarsBoxed ==
 
 pub trait EnvVarsBoxed {
@@ -367,7 +389,7 @@ pub trait EnvVarsBoxed {
   -> Box<dyn Iterator<Item = (OsString, OsString)>>;
 }
 
-impl<T: crate::EnvVars> EnvVarsBoxed for T
+impl<T: crate::EnvVars + ?Sized> EnvVarsBoxed for T
 where
   T::EnvVarsOs: 'static,
 {
@@ -387,7 +409,7 @@ pub trait FsReadDirBoxed {
   ) -> io::Result<Box<dyn Iterator<Item = io::Result<BoxedFsDirEntry>>>>;
 }
 
-impl<T: BaseFsReadDir> FsReadDirBoxed for T {
+impl<T: BaseFsReadDir + ?Sized> FsReadDirBoxed for T {
   fn fs_read_dir_boxed(
     &self,
     path: &Path,
@@ -396,5 +418,164 @@ impl<T: BaseFsReadDir> FsReadDirBoxed for T {
     Ok(Box::new(
       iter.map(|result| result.map(BoxedFsDirEntry::new)),
     ))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn test_boxed_debug_send_and_unsized_bounds() {
+    fn assert_debug<T: std::fmt::Debug>() {}
+    assert_debug::<BoxedFsFile>();
+    assert_debug::<BoxedFsMetadataValue>();
+    assert_debug::<BoxedFsDirEntry>();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+      fn assert_send<T: Send>() {}
+      assert_send::<BoxedFsFile>();
+      assert_send::<BoxedFsMetadataValue>();
+      assert_send::<BoxedFsDirEntry>();
+    }
+
+    fn assert_open_boxed<T: FsOpenBoxed + ?Sized>() {}
+    fn assert_metadata_boxed<T: FsMetadataBoxed + ?Sized>() {}
+    fn assert_read_dir_boxed<T: FsReadDirBoxed + ?Sized>() {}
+    fn assert_env_vars_boxed<T: EnvVarsBoxed + ?Sized>() {}
+
+    assert_open_boxed::<dyn BaseFsOpen<File = BoxedFsFile>>();
+    assert_metadata_boxed::<dyn BaseFsMetadata<Metadata = BoxedFsMetadataValue>>(
+    );
+    assert_read_dir_boxed::<dyn BaseFsReadDir<ReadDirEntry = BoxedFsDirEntry>>(
+    );
+    assert_env_vars_boxed::<
+      dyn crate::EnvVars<EnvVarsOs = std::vec::IntoIter<(OsString, OsString)>>,
+    >();
+  }
+
+  #[test]
+  fn test_fs_metadata_boxed_works_with_non_static_sys() {
+    #[derive(Debug)]
+    struct DummyMetadata(u64);
+
+    impl FsMetadataValue for DummyMetadata {
+      fn file_type(&self) -> FileType {
+        FileType::File
+      }
+      fn len(&self) -> u64 {
+        self.0
+      }
+      fn accessed(&self) -> io::Result<SystemTime> {
+        Ok(SystemTime::UNIX_EPOCH)
+      }
+      fn created(&self) -> io::Result<SystemTime> {
+        Ok(SystemTime::UNIX_EPOCH)
+      }
+      fn changed(&self) -> io::Result<SystemTime> {
+        Ok(SystemTime::UNIX_EPOCH)
+      }
+      fn modified(&self) -> io::Result<SystemTime> {
+        Ok(SystemTime::UNIX_EPOCH)
+      }
+      fn dev(&self) -> io::Result<u64> {
+        Ok(0)
+      }
+      fn ino(&self) -> io::Result<u64> {
+        Ok(0)
+      }
+      fn mode(&self) -> io::Result<u32> {
+        Ok(0)
+      }
+      fn nlink(&self) -> io::Result<u64> {
+        Ok(1)
+      }
+      fn uid(&self) -> io::Result<u32> {
+        Ok(0)
+      }
+      fn gid(&self) -> io::Result<u32> {
+        Ok(0)
+      }
+      fn rdev(&self) -> io::Result<u64> {
+        Ok(0)
+      }
+      fn blksize(&self) -> io::Result<u64> {
+        Ok(0)
+      }
+      fn blocks(&self) -> io::Result<u64> {
+        Ok(0)
+      }
+      fn is_block_device(&self) -> io::Result<bool> {
+        Ok(false)
+      }
+      fn is_char_device(&self) -> io::Result<bool> {
+        Ok(false)
+      }
+      fn is_fifo(&self) -> io::Result<bool> {
+        Ok(false)
+      }
+      fn is_socket(&self) -> io::Result<bool> {
+        Ok(false)
+      }
+      fn file_attributes(&self) -> io::Result<u32> {
+        Ok(0)
+      }
+    }
+
+    struct BorrowedSys<'a>(&'a str);
+
+    impl BaseFsMetadata for BorrowedSys<'_> {
+      type Metadata = DummyMetadata;
+
+      fn base_fs_metadata(&self, _path: &Path) -> io::Result<Self::Metadata> {
+        Ok(DummyMetadata(self.0.len() as u64))
+      }
+
+      fn base_fs_symlink_metadata(
+        &self,
+        _path: &Path,
+      ) -> io::Result<Self::Metadata> {
+        Ok(DummyMetadata(self.0.len() as u64))
+      }
+    }
+
+    let local = String::from("hello");
+    let sys = BorrowedSys(&local);
+    let meta = sys.fs_metadata_boxed(Path::new("/a")).unwrap();
+    assert_eq!(meta.len(), 5);
+    let sym_meta = sys.fs_symlink_metadata_boxed(Path::new("/a")).unwrap();
+    assert_eq!(sym_meta.len(), 5);
+  }
+
+  #[cfg(feature = "memory")]
+  #[test]
+  fn test_boxed_file_debug_and_send_with_in_memory_sys() {
+    use crate::FsWrite;
+    use crate::impls::InMemorySys;
+
+    let sys = InMemorySys::new_with_cwd("/");
+    sys.fs_write("/file.txt", b"hello").unwrap();
+
+    let open_sys: &dyn BaseFsOpen<File = crate::impls::InMemoryFile> = &sys;
+    let file = open_sys
+      .fs_open_boxed(Path::new("/file.txt"), &OpenOptions::new_read())
+      .unwrap();
+    assert!(!format!("{file:?}").is_empty());
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+      use std::io::Read;
+
+      let text = std::thread::spawn(move || {
+        let mut file = file;
+        let mut out = String::new();
+        file.read_to_string(&mut out).unwrap();
+        out
+      })
+      .join()
+      .unwrap();
+      assert_eq!(text, "hello");
+    }
   }
 }

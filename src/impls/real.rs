@@ -128,7 +128,7 @@ impl EnvCacheDir for RealSys {
 /// directory, but falls back to real sys calls.
 #[cfg(any(target_os = "windows", unix))]
 pub fn real_cache_dir_with_env(
-  env: &(impl EnvVar + EnvHomeDir),
+  env: &(impl EnvVar + EnvHomeDir + ?Sized),
 ) -> Option<PathBuf> {
   #[cfg(target_os = "windows")]
   {
@@ -172,7 +172,7 @@ impl EnvProgramsDir for RealSys {
 /// Uses the provided env for environment variables, but falls
 /// back to real sys calls.
 #[cfg(any(target_os = "windows", unix))]
-pub fn real_home_dir_with_env(env: &impl EnvVar) -> Option<PathBuf> {
+pub fn real_home_dir_with_env(env: &(impl EnvVar + ?Sized)) -> Option<PathBuf> {
   #[cfg(target_os = "windows")]
   {
     env.env_var_path("USERPROFILE").or_else(|| {
@@ -1277,6 +1277,40 @@ mod test {
     let home = real_home_dir_with_env(&EmptyEnv);
     assert!(home.is_some());
     assert!(!home.unwrap().as_os_str().is_empty());
+
+    let dyn_env: &dyn BaseEnvVar = &EmptyEnv;
+    assert!(real_home_dir_with_env(dyn_env).is_some());
+  }
+
+  #[cfg(any(target_os = "windows", unix))]
+  #[test]
+  fn test_real_cache_dir_with_unsized_env() {
+    struct FakeEnv;
+    impl BaseEnvVar for FakeEnv {
+      fn base_env_var_os(&self, _key: &OsStr) -> Option<OsString> {
+        None
+      }
+    }
+    impl EnvHomeDir for FakeEnv {
+      fn env_home_dir(&self) -> Option<PathBuf> {
+        Some(PathBuf::from("/home/test"))
+      }
+    }
+    trait BaseCacheEnv: BaseEnvVar + EnvHomeDir {}
+    impl<T: BaseEnvVar + EnvHomeDir + ?Sized> BaseCacheEnv for T {}
+
+    let dyn_env: &dyn BaseCacheEnv = &FakeEnv;
+    let cache_dir = real_cache_dir_with_env(dyn_env);
+    assert!(cache_dir.is_some());
+    #[cfg(unix)]
+    {
+      let expected = if cfg!(target_os = "macos") {
+        PathBuf::from("/home/test/Library/Caches")
+      } else {
+        PathBuf::from("/home/test/.cache")
+      };
+      assert_eq!(cache_dir, Some(expected));
+    }
   }
 
   #[test]

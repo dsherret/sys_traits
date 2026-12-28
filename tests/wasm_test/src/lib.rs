@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use sys_traits::BaseFsRead;
 use sys_traits::CreateDirOptions;
 use sys_traits::EnvCacheDir;
 use sys_traits::EnvCurrentDir;
@@ -55,9 +56,15 @@ use sys_traits::FsSymlink;
 use sys_traits::FsSymlinkChown;
 use sys_traits::FsWrite;
 use sys_traits::OpenOptions;
+use sys_traits::OperationError;
+use sys_traits::OperationErrorKind;
+use sys_traits::PathsInErrorsExt;
 use sys_traits::SystemRandom;
 use sys_traits::SystemTimeNow;
 use sys_traits::ThreadSleep;
+use sys_traits::boxed::FsMetadataBoxed;
+use sys_traits::boxed::FsOpenBoxed;
+use sys_traits::boxed::FsReadDirBoxed;
 use sys_traits::impls::CwdSys;
 use sys_traits::impls::RealSys;
 use sys_traits::impls::wasm_path_to_str;
@@ -341,6 +348,40 @@ fn run() -> std::io::Result<()> {
 
   let err = sys.fs_read_to_string("non_existent.txt").unwrap_err();
   assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+  // unsized blanket impls, boxed types, and error context
+  {
+    let dyn_read: &dyn BaseFsRead = &sys;
+    assert_eq!(dyn_read.fs_read_to_string("file.txt")?, "Hello there!");
+
+    let boxed_file =
+      sys.fs_open_boxed(Path::new("file.txt"), &OpenOptions::new_read())?;
+    assert!(!format!("{boxed_file:?}").is_empty());
+
+    let boxed_meta = sys.fs_metadata_boxed(Path::new("file.txt"))?;
+    assert_eq!(boxed_meta.file_type(), FileType::File);
+
+    let boxed_entries: Vec<_> = sys
+      .fs_read_dir_boxed(Path::new("."))?
+      .collect::<std::io::Result<_>>()?;
+    assert!(!boxed_entries.is_empty());
+    assert!(!format!("{:?}", boxed_entries[0]).is_empty());
+    let _ = boxed_entries[0].metadata()?.file_type();
+
+    let err = sys
+      .with_paths_in_errors()
+      .fs_read("non_existent.txt")
+      .unwrap_err();
+    let op_err = err
+      .get_ref()
+      .unwrap()
+      .downcast_ref::<OperationError>()
+      .unwrap();
+    assert_eq!(
+      op_err.kind(),
+      &OperationErrorKind::WithPath(PathBuf::from("non_existent.txt"))
+    );
+  }
 
   // just ensure these don't panic
   assert!(sys.env_home_dir().is_some());

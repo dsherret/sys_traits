@@ -99,7 +99,7 @@ pub trait FsWrite: BaseFsWrite {
   }
 }
 
-impl<T: BaseFsWrite> FsWrite for T {}
+impl<T: BaseFsWrite + ?Sized> FsWrite for T {}
 ```
 
 There's two reasons for this:
@@ -133,6 +133,8 @@ The returned `io::Error` preserves the original error kind and can be downcast
 to `OperationError` for programmatic access:
 
 ```rs
+use std::path::PathBuf;
+
 use sys_traits::OperationError;
 use sys_traits::OperationErrorKind;
 
@@ -144,6 +146,9 @@ assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 // downcast for programmatic access
 if let Some(op_err) = err.get_ref().and_then(|e| e.downcast_ref::<OperationError>()) {
   assert_eq!(op_err.operation(), "read");
-  assert_eq!(op_err.kind(), &OperationErrorKind::WithPath("/nonexistent".to_string()));
+  assert_eq!(
+    op_err.kind(),
+    &OperationErrorKind::WithPath(PathBuf::from("/nonexistent"))
+  );
 }
 ```

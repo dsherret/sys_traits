@@ -25,6 +25,22 @@ pub use self::ctx::SysWithPathsInErrors;
 use self::boxed::BoxedFsFile;
 use self::boxed::BoxedFsMetadataValue;
 
+/// Marker trait equivalent to [`Send`] on non-Wasm targets and implemented for
+/// all types on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+
+/// Marker trait equivalent to [`Send`] on non-Wasm targets and implemented for
+/// all types on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSend for T {}
+
 // #### ENVIRONMENT ####
 
 // == EnvCurrentDir ==
@@ -47,7 +63,7 @@ pub trait EnvSetCurrentDir: BaseEnvSetCurrentDir {
   }
 }
 
-impl<T: BaseEnvSetCurrentDir> EnvSetCurrentDir for T {}
+impl<T: BaseEnvSetCurrentDir + ?Sized> EnvSetCurrentDir for T {}
 
 // == EnvVar ==
 
@@ -84,7 +100,7 @@ pub trait EnvVar: BaseEnvVar {
   }
 }
 
-impl<T: BaseEnvVar> EnvVar for T {}
+impl<T: BaseEnvVar + ?Sized> EnvVar for T {}
 
 // == EnvVars ==
 
@@ -140,7 +156,7 @@ pub trait EnvRemoveVar: BaseEnvRemoveVar {
   }
 }
 
-impl<T: BaseEnvRemoveVar> EnvRemoveVar for T {}
+impl<T: BaseEnvRemoveVar + ?Sized> EnvRemoveVar for T {}
 
 // == EnvSetVar ==
 
@@ -172,7 +188,7 @@ pub trait EnvSetVar: BaseEnvSetVar {
   }
 }
 
-impl<T: BaseEnvSetVar> EnvSetVar for T {}
+impl<T: BaseEnvSetVar + ?Sized> EnvSetVar for T {}
 
 // == EnvUmask ==
 
@@ -295,7 +311,7 @@ pub trait FsCanonicalize: BaseFsCanonicalize {
   }
 }
 
-impl<T: BaseFsCanonicalize> FsCanonicalize for T {}
+impl<T: BaseFsCanonicalize + ?Sized> FsCanonicalize for T {}
 
 // == FsChown ==
 
@@ -321,7 +337,7 @@ pub trait FsChown: BaseFsChown {
   }
 }
 
-impl<T: BaseFsChown> FsChown for T {}
+impl<T: BaseFsChown + ?Sized> FsChown for T {}
 
 // == FsSymlinkChown ==
 
@@ -347,7 +363,7 @@ pub trait FsSymlinkChown: BaseFsSymlinkChown {
   }
 }
 
-impl<T: BaseFsSymlinkChown> FsSymlinkChown for T {}
+impl<T: BaseFsSymlinkChown + ?Sized> FsSymlinkChown for T {}
 
 // == FsCloneFile ==
 
@@ -367,7 +383,7 @@ pub trait FsCloneFile: BaseFsCloneFile {
   }
 }
 
-impl<T: BaseFsCloneFile> FsCloneFile for T {}
+impl<T: BaseFsCloneFile + ?Sized> FsCloneFile for T {}
 
 // == FsCopy ==
 
@@ -387,7 +403,7 @@ pub trait FsCopy: BaseFsCopy {
   }
 }
 
-impl<T: BaseFsCopy> FsCopy for T {}
+impl<T: BaseFsCopy + ?Sized> FsCopy for T {}
 
 // == FsCreateDir ==
 
@@ -443,7 +459,7 @@ pub trait FsCreateDir: BaseFsCreateDir {
   }
 }
 
-impl<T: BaseFsCreateDir> FsCreateDir for T {}
+impl<T: BaseFsCreateDir + ?Sized> FsCreateDir for T {}
 
 // == FsHardLink ==
 
@@ -462,7 +478,7 @@ pub trait FsHardLink: BaseFsHardLink {
   }
 }
 
-impl<T: BaseFsHardLink> FsHardLink for T {}
+impl<T: BaseFsHardLink + ?Sized> FsHardLink for T {}
 
 // == FsCreateJunction ==
 
@@ -486,7 +502,7 @@ pub trait FsCreateJunction: BaseFsCreateJunction {
   }
 }
 
-impl<T: BaseFsCreateJunction> FsCreateJunction for T {}
+impl<T: BaseFsCreateJunction + ?Sized> FsCreateJunction for T {}
 
 // == FsMetadata ==
 
@@ -527,7 +543,7 @@ impl From<std::fs::FileType> for FileType {
 }
 
 #[allow(clippy::len_without_is_empty)]
-pub trait FsMetadataValue: std::fmt::Debug {
+pub trait FsMetadataValue: std::fmt::Debug + MaybeSend {
   fn file_type(&self) -> FileType;
   fn len(&self) -> u64;
   fn accessed(&self) -> io::Result<SystemTime>;
@@ -641,12 +657,14 @@ pub trait FsMetadata: BaseFsMetadata {
   }
 }
 
-impl<T: BaseFsMetadata> FsMetadata for T {}
+impl<T: BaseFsMetadata + ?Sized> FsMetadata for T {}
 
 // == FsOpen ==
 
 pub trait FsFile:
-  std::io::Read
+  std::fmt::Debug
+  + MaybeSend
+  + std::io::Read
   + std::io::Write
   + std::io::Seek
   + FsFileIsTerminal
@@ -670,7 +688,7 @@ where
   T: FsFile + Sized + 'static,
 {
   fn into_boxed(self) -> BoxedFsFile {
-    BoxedFsFile(Box::new(self))
+    BoxedFsFile::new(self)
   }
 }
 
@@ -698,7 +716,7 @@ pub trait FsOpen: BaseFsOpen {
   }
 }
 
-impl<T: BaseFsOpen> FsOpen for T {}
+impl<T: BaseFsOpen + ?Sized> FsOpen for T {}
 
 // == FsRead ==
 
@@ -728,11 +746,11 @@ pub trait FsRead: BaseFsRead {
   }
 }
 
-impl<T: BaseFsRead> FsRead for T {}
+impl<T: BaseFsRead + ?Sized> FsRead for T {}
 
 // == FsReadDir ==
 
-pub trait FsDirEntry: std::fmt::Debug {
+pub trait FsDirEntry: std::fmt::Debug + MaybeSend {
   type Metadata: FsMetadataValue;
 
   fn file_name(&self) -> Cow<'_, OsStr>;
@@ -761,7 +779,7 @@ pub trait FsReadDir: BaseFsReadDir {
   }
 }
 
-impl<T: BaseFsReadDir> FsReadDir for T {}
+impl<T: BaseFsReadDir + ?Sized> FsReadDir for T {}
 
 // == FsReadLink ==
 
@@ -777,7 +795,7 @@ pub trait FsReadLink: BaseFsReadLink {
   }
 }
 
-impl<T: BaseFsReadLink> FsReadLink for T {}
+impl<T: BaseFsReadLink + ?Sized> FsReadLink for T {}
 
 // == FsRemoveDir ==
 
@@ -793,7 +811,7 @@ pub trait FsRemoveDir: BaseFsRemoveDir {
   }
 }
 
-impl<T: BaseFsRemoveDir> FsRemoveDir for T {}
+impl<T: BaseFsRemoveDir + ?Sized> FsRemoveDir for T {}
 
 // == FsRemoveDirAll ==
 
@@ -809,7 +827,7 @@ pub trait FsRemoveDirAll: BaseFsRemoveDirAll {
   }
 }
 
-impl<T: BaseFsRemoveDirAll> FsRemoveDirAll for T {}
+impl<T: BaseFsRemoveDirAll + ?Sized> FsRemoveDirAll for T {}
 
 // == FsRemoveFile ==
 
@@ -825,7 +843,7 @@ pub trait FsRemoveFile: BaseFsRemoveFile {
   }
 }
 
-impl<T: BaseFsRemoveFile> FsRemoveFile for T {}
+impl<T: BaseFsRemoveFile + ?Sized> FsRemoveFile for T {}
 
 // == FsRename ==
 
@@ -845,7 +863,7 @@ pub trait FsRename: BaseFsRename {
   }
 }
 
-impl<T: BaseFsRename> FsRename for T {}
+impl<T: BaseFsRename + ?Sized> FsRename for T {}
 
 // == FsSetFileTimes ==
 
@@ -871,7 +889,7 @@ pub trait FsSetFileTimes: BaseFsSetFileTimes {
   }
 }
 
-impl<T: BaseFsSetFileTimes> FsSetFileTimes for T {}
+impl<T: BaseFsSetFileTimes + ?Sized> FsSetFileTimes for T {}
 
 // == FsSetSymlinkFileTimes ==
 
@@ -897,7 +915,7 @@ pub trait FsSetSymlinkFileTimes: BaseFsSetSymlinkFileTimes {
   }
 }
 
-impl<T: BaseFsSetSymlinkFileTimes> FsSetSymlinkFileTimes for T {}
+impl<T: BaseFsSetSymlinkFileTimes + ?Sized> FsSetSymlinkFileTimes for T {}
 
 // == FsSetPermissions ==
 
@@ -916,7 +934,7 @@ pub trait FsSetPermissions: BaseFsSetPermissions {
   }
 }
 
-impl<T: BaseFsSetPermissions> FsSetPermissions for T {}
+impl<T: BaseFsSetPermissions + ?Sized> FsSetPermissions for T {}
 
 // == FsSymlink ==
 
@@ -953,7 +971,7 @@ pub trait FsSymlink: BaseFsSymlink {
   }
 }
 
-impl<T: BaseFsSymlink> FsSymlink for T {}
+impl<T: BaseFsSymlink + ?Sized> FsSymlink for T {}
 
 // == FsWrite ==
 
@@ -973,7 +991,7 @@ pub trait FsWrite: BaseFsWrite {
   }
 }
 
-impl<T: BaseFsWrite> FsWrite for T {}
+impl<T: BaseFsWrite + ?Sized> FsWrite for T {}
 
 // #### FILE SYSTEM FILE ####
 
@@ -1182,6 +1200,75 @@ mod tests {
       FakeEnv.env_var_path("SET"),
       Some(PathBuf::from("/some/path"))
     );
+  }
+
+  #[test]
+  fn test_unsized_blanket_impls() {
+    fn assert_env_set_current_dir<T: EnvSetCurrentDir + ?Sized>() {}
+    fn assert_env_var<T: EnvVar + ?Sized>() {}
+    fn assert_env_remove_var<T: EnvRemoveVar + ?Sized>() {}
+    fn assert_env_set_var<T: EnvSetVar + ?Sized>() {}
+    fn assert_fs_canonicalize<T: FsCanonicalize + ?Sized>() {}
+    fn assert_fs_chown<T: FsChown + ?Sized>() {}
+    fn assert_fs_symlink_chown<T: FsSymlinkChown + ?Sized>() {}
+    fn assert_fs_clone_file<T: FsCloneFile + ?Sized>() {}
+    fn assert_fs_copy<T: FsCopy + ?Sized>() {}
+    fn assert_fs_create_dir<T: FsCreateDir + ?Sized>() {}
+    fn assert_fs_hard_link<T: FsHardLink + ?Sized>() {}
+    fn assert_fs_create_junction<T: FsCreateJunction + ?Sized>() {}
+    fn assert_fs_metadata<T: FsMetadata + ?Sized>() {}
+    fn assert_fs_open<T: FsOpen + ?Sized>() {}
+    fn assert_fs_read<T: FsRead + ?Sized>() {}
+    fn assert_fs_read_dir<T: FsReadDir + ?Sized>() {}
+    fn assert_fs_read_link<T: FsReadLink + ?Sized>() {}
+    fn assert_fs_remove_dir<T: FsRemoveDir + ?Sized>() {}
+    fn assert_fs_remove_dir_all<T: FsRemoveDirAll + ?Sized>() {}
+    fn assert_fs_remove_file<T: FsRemoveFile + ?Sized>() {}
+    fn assert_fs_rename<T: FsRename + ?Sized>() {}
+    fn assert_fs_set_file_times<T: FsSetFileTimes + ?Sized>() {}
+    fn assert_fs_set_symlink_file_times<T: FsSetSymlinkFileTimes + ?Sized>() {}
+    fn assert_fs_set_permissions<T: FsSetPermissions + ?Sized>() {}
+    fn assert_fs_symlink<T: FsSymlink + ?Sized>() {}
+    fn assert_fs_write<T: FsWrite + ?Sized>() {}
+
+    assert_env_set_current_dir::<dyn BaseEnvSetCurrentDir>();
+    assert_env_var::<dyn BaseEnvVar>();
+    assert_env_remove_var::<dyn BaseEnvRemoveVar>();
+    assert_env_set_var::<dyn BaseEnvSetVar>();
+    assert_fs_canonicalize::<dyn BaseFsCanonicalize>();
+    assert_fs_chown::<dyn BaseFsChown>();
+    assert_fs_symlink_chown::<dyn BaseFsSymlinkChown>();
+    assert_fs_clone_file::<dyn BaseFsCloneFile>();
+    assert_fs_copy::<dyn BaseFsCopy>();
+    assert_fs_create_dir::<dyn BaseFsCreateDir>();
+    assert_fs_hard_link::<dyn BaseFsHardLink>();
+    assert_fs_create_junction::<dyn BaseFsCreateJunction>();
+    assert_fs_metadata::<dyn BaseFsMetadata<Metadata = BoxedFsMetadataValue>>();
+    assert_fs_open::<dyn BaseFsOpen<File = BoxedFsFile>>();
+    assert_fs_read::<dyn BaseFsRead>();
+    assert_fs_read_dir::<
+      dyn BaseFsReadDir<ReadDirEntry = boxed::BoxedFsDirEntry>,
+    >();
+    assert_fs_read_link::<dyn BaseFsReadLink>();
+    assert_fs_remove_dir::<dyn BaseFsRemoveDir>();
+    assert_fs_remove_dir_all::<dyn BaseFsRemoveDirAll>();
+    assert_fs_remove_file::<dyn BaseFsRemoveFile>();
+    assert_fs_rename::<dyn BaseFsRename>();
+    assert_fs_set_file_times::<dyn BaseFsSetFileTimes>();
+    assert_fs_set_symlink_file_times::<dyn BaseFsSetSymlinkFileTimes>();
+    assert_fs_set_permissions::<dyn BaseFsSetPermissions>();
+    assert_fs_symlink::<dyn BaseFsSymlink>();
+    assert_fs_write::<dyn BaseFsWrite>();
+
+    struct FakeRead;
+    impl BaseFsRead for FakeRead {
+      fn base_fs_read(&self, _path: &Path) -> io::Result<Cow<'static, [u8]>> {
+        Ok(Cow::Borrowed(b"hello"))
+      }
+    }
+
+    let reader: &dyn BaseFsRead = &FakeRead;
+    assert_eq!(reader.fs_read_to_string("/any").unwrap(), "hello");
   }
 
   #[test]
