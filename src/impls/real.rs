@@ -920,14 +920,24 @@ fn unlock_file(file: &fs::File) -> Result<()> {
 fn flock(file: &fs::File, operation: i32) -> Result<()> {
   use std::os::unix::io::AsRawFd;
 
-  // SAFETY: libc calls
-  unsafe {
-    let fd = file.as_raw_fd();
-    let result = libc::flock(fd, operation);
+  let fd = file.as_raw_fd();
+  retry_on_eintr(|| {
+    // SAFETY: libc calls
+    let result = unsafe { libc::flock(fd, operation) };
     if result < 0 {
       Err(Error::last_os_error())
     } else {
       Ok(())
+    }
+  })
+}
+
+#[cfg(all(unix, feature = "libc"))]
+fn retry_on_eintr(mut op: impl FnMut() -> Result<()>) -> Result<()> {
+  loop {
+    match op() {
+      Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+      result => return result,
     }
   }
 }
@@ -1386,5 +1396,30 @@ mod test {
     let home = real_home_dir_with_env(&EmptyEnv);
     assert!(home.is_some());
     assert!(!home.unwrap().as_os_str().is_empty());
+  }
+
+  #[cfg(all(unix, feature = "libc"))]
+  #[test]
+  fn test_retry_on_eintr() {
+    let mut attempts = 0;
+    retry_on_eintr(|| {
+      attempts += 1;
+      if attempts < 3 {
+        Err(Error::new(ErrorKind::Interrupted, "interrupted"))
+      } else {
+        Ok(())
+      }
+    })
+    .unwrap();
+    assert_eq!(attempts, 3);
+
+    let mut attempts = 0;
+    let err = retry_on_eintr(|| {
+      attempts += 1;
+      Err(Error::new(ErrorKind::WouldBlock, "would block"))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::WouldBlock);
+    assert_eq!(attempts, 1);
   }
 }
